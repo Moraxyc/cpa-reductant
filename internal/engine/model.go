@@ -888,10 +888,12 @@ func (r *modelRunner) analyzePieceReadOnly(ctx context.Context, m spanFinder, pi
 }
 
 func (r *modelRunner) takeTurn(ctx context.Context, left int) bool {
-	r.waiting.Add(1)
-	defer r.waiting.Add(-1)
 	w := r.queue.add(left)
-	defer r.queue.remove(w)
+	r.waiting.Add(1)
+	defer func() {
+		r.queue.remove(w)
+		r.waiting.Add(-1)
+	}()
 	for {
 		next, changed := r.queue.next(w)
 		if !next {
@@ -904,6 +906,10 @@ func (r *modelRunner) takeTurn(ctx context.Context, left int) bool {
 		}
 		select {
 		case r.turn <- struct{}{}:
+			if ok, _ := r.queue.next(w); !ok {
+				<-r.turn
+				continue
+			}
 			return true
 		case <-changed:
 		case <-ctx.Done():
