@@ -117,14 +117,14 @@ type modelRunner struct {
 	retryAt       time.Time
 	missingWarned bool
 
-	turn       chan struct{}
-	queue      turnQueue
-	waiting    atomic.Int32
-	inflight   map[[32]byte]chan struct{}
-	cache      *textLRU
-	disk       diskCache
-	sent       sentSet
-	weights    weightProvisioner
+	turn     chan struct{}
+	queue    turnQueue
+	waiting  atomic.Int32
+	inflight map[[32]byte]chan struct{}
+	cache    *textLRU
+	disk     diskCache
+	sent     sentSet
+	weights  weightProvisioner
 
 	behindAt      atomic.Int64
 	partialLogged atomic.Int64
