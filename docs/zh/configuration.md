@@ -27,7 +27,7 @@ plugins:
       words: [example-private-term] # 字面量自定义敏感词
       words_any_case: false
       words_whole: false
-      allow: [ops@example.org]      # 明文放行的精确值
+      allow: [ops@example.org]      # 明文放行的精确值或 * 通配符
       # rules:                      # 最多 32 条自定义规则；prefix 与 regex 二选一
       #   - kind: CORP_KEY
       #     prefix: crp_
@@ -92,6 +92,7 @@ plugins:
 
 - `home`、`userhost`、`ip`、`bucket` 默认关闭，避免编程场景下误伤本地路径和常见网络地址。
 - 同一个词同时出现在 `words` 和 `allow` 时，`words` 优先。
+- `allow` 支持大小写不敏感的 `*` 通配符（至少包含 4 个非 `*` 字符），适用于个人隐私、网络名称及模型/关键词线索命中的 `SECRET`；通配符不会放行 API Key、加密钱包、自定义 `rules` 或 `words`。
 - `rules` 最多 32 条；每条需指定 `kind`，并在 `prefix` 与 `regex` 中选一个。
 - `actions` 可选值：`mask`（替换为占位符并在响应时还原）、`warn`（保留原文，记审计事件和宿主日志）、`block`（直接返回 HTTP `400`，不发往上游）。
 - 同时配置 `block_terms: true` 和 `actions.TERM` 时，以 `actions.TERM` 为准。
@@ -116,6 +117,6 @@ plugins:
 
 ## 当前限制
 
-- 进程内推理仅支持 `astrlink-guard`（CPU / macOS CoreML）。如需 GPU 或独立推理服务，请将 `model.provider` 设为 `http` 对接外部通用或 Presidio 兼容 NER 服务。
+- 进程内推理支持 `astrlink-guard`（CPU、macOS CoreML 及 Windows/Linux Intel NPU Level Zero）。如需 GPU 或独立推理服务，请将 `model.provider` 设为 `http` 对接外部通用或 Presidio 兼容 NER 服务。
 - 不支持 CPA Home 模式与 `/v1/alpha/search`（CPA 宿主限制）。
 - `scope_isolation` 为 `false` 时，还原映射在进程内共享；插件卸载或路由失败时，CPA 回退到原生上游转发。

@@ -2,8 +2,11 @@ package adapter
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -1795,5 +1798,169 @@ func TestManagementMetricsRoute(t *testing.T) {
 	}
 	if !strings.Contains(string(resp.Body), "cpa_reductant_requests_total 0") {
 		t.Fatalf("unexpected metrics body: %s", resp.Body)
+	}
+}
+
+func TestHostContextCancellationPropagation(t *testing.T) {
+	nerStarted := make(chan struct{}, 4)
+	stopNER := make(chan struct{})
+	nerServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case nerStarted <- struct{}{}:
+		default:
+		}
+		select {
+		case <-r.Context().Done():
+		case <-stopNER:
+		}
+	}))
+	defer nerServer.Close()
+	defer close(stopNER)
+
+	var waitCalls sync.Mutex
+	var waitCount int
+	releaseWait := make(chan struct{}, 4)
+	host := newFakeHost(func(method string, payload []byte, reply any) error {
+		switch method {
+		case pluginabi.MethodHostContextWait:
+			waitCalls.Lock()
+			waitCount++
+			waitCalls.Unlock()
+			<-releaseWait
+			*reply.(*pluginapi.HostContextWaitResponse) = pluginapi.HostContextWaitResponse{
+				Done:   true,
+				Reason: "canceled",
+				Error:  context.Canceled.Error(),
+			}
+			return nil
+		default:
+			t.Errorf("unexpected host call %s", method)
+			return nil
+		}
+	})
+
+	p := NewPlugin(engine.New(nil), host)
+	defer p.Shutdown()
+
+	// Legacy host (schema_version < 11) must not call host.context.wait.
+	cfgYAML := []byte("models: [claude-sonnet-test]\nmodel:\n  enabled: true\n  provider: http\n  endpoint: " + nerServer.URL + "\n  wait_ms: 50\n")
+	if _, err := p.Dispatch(pluginabi.MethodPluginRegister, mustJSON(t, map[string]any{
+		"schema_version": pluginabi.SchemaVersionMultiAuthProviders,
+		"config_yaml":    cfgYAML,
+	})); err != nil {
+		t.Fatalf("register legacy: %v", err)
+	}
+	_, err := p.Dispatch(pluginabi.MethodRequestInterceptBefore, mustJSON(t, requestInterceptRequest{
+		RequestInterceptRequest: pluginapi.RequestInterceptRequest{
+			RequestID:      "req-legacy",
+			SourceFormat:   config.ProtocolClaude,
+			Model:          "claude-sonnet-test",
+			RequestedModel: "claude-sonnet-test",
+			Body:           []byte(`{"model":"claude-sonnet-test","messages":[{"role":"user","content":"legacy check"}]}`),
+			Metadata:       map[string]any{requestPathMetadataKey: "/v1/messages/count_tokens"},
+		},
+		HostCallbackID: "cb-legacy",
+	}))
+	if err != nil {
+		t.Fatalf("legacy intercept: %v", err)
+	}
+	<-nerStarted
+	waitCalls.Lock()
+	legacyWaits := waitCount
+	waitCalls.Unlock()
+	if legacyWaits != 0 {
+		t.Fatalf("expected 0 host.context.wait calls for schema_version < 11, got %d", legacyWaits)
+	}
+
+	// Host with schema_version >= 11 propagates cancellation across executor, interceptor, and preview.
+	cfgLongWaitYAML := []byte("models: [claude-sonnet-test]\nmodel:\n  enabled: true\n  provider: http\n  endpoint: " + nerServer.URL + "\n  wait_ms: 5000\n")
+	if _, err := p.Dispatch(pluginabi.MethodPluginReconfigure, mustJSON(t, map[string]any{
+		"schema_version": pluginabi.SchemaVersionSchedulerPickCancel,
+		"config_yaml":    cfgLongWaitYAML,
+	})); err != nil {
+		t.Fatalf("reconfigure v11: %v", err)
+	}
+
+	// 1. Executor path returns 503 request-scoped error on host cancellation.
+	execErrCh := make(chan error, 1)
+	go func() {
+		_, err := p.Dispatch(pluginabi.MethodExecutorExecute, mustJSON(t, executorRequest{
+			ExecutorRequest: pluginapi.ExecutorRequest{
+				Model:           "claude-sonnet-test",
+				OriginalRequest: []byte(`{"model":"claude-sonnet-test","messages":[{"role":"user","content":"cancel executor"}]}`),
+			},
+			HostCallbackID: "cb-exec",
+		}))
+		execErrCh <- err
+	}()
+	<-nerStarted
+	releaseWait <- struct{}{}
+	select {
+	case err := <-execErrCh:
+		abiErr, ok := err.(*pluginabi.Error)
+		if !ok || abiErr.StatusCode() != http.StatusServiceUnavailable || abiErr.Code != pluginabi.ErrorCodeRequestScoped {
+			t.Fatalf("expected 503 request_scoped error on executor cancel, got %#v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for executor cancellation")
+	}
+
+	// 2. Interceptor path terminates with 503 on host cancellation.
+	interceptCh := make(chan pluginapi.RequestInterceptResponse, 1)
+	go func() {
+		resp, _ := p.Dispatch(pluginabi.MethodRequestInterceptBefore, mustJSON(t, requestInterceptRequest{
+			RequestInterceptRequest: pluginapi.RequestInterceptRequest{
+				RequestID:      "req-cancel-intercept",
+				SourceFormat:   config.ProtocolClaude,
+				Model:          "claude-sonnet-test",
+				RequestedModel: "claude-sonnet-test",
+				Body:           []byte(`{"model":"claude-sonnet-test","messages":[{"role":"user","content":"cancel intercept"}]}`),
+				Metadata:       map[string]any{requestPathMetadataKey: "/v1/messages/count_tokens"},
+			},
+			HostCallbackID: "cb-intercept",
+		}))
+		interceptCh <- resp.(pluginapi.RequestInterceptResponse)
+	}()
+	<-nerStarted
+	releaseWait <- struct{}{}
+	select {
+	case resp := <-interceptCh:
+		if !resp.Terminate || resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503 terminate on intercept cancel, got %+v", resp)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for intercept cancellation")
+	}
+
+	// 3. Management preview path returns 503 on host cancellation.
+	previewCh := make(chan pluginapi.ManagementResponse, 1)
+	go func() {
+		resp, _ := p.Dispatch(pluginabi.MethodManagementHandle, mustJSON(t, managementRequest{
+			ManagementRequest: pluginapi.ManagementRequest{
+				Method: http.MethodPost,
+				Path:   "/v0/management/cpa-reductant/preview",
+				Body:   []byte(`{"text":"cancel preview","model":"claude-sonnet-test"}`),
+			},
+			HostCallbackID: "cb-preview",
+		}))
+		previewCh <- resp.(pluginapi.ManagementResponse)
+	}()
+	<-nerStarted
+	releaseWait <- struct{}{}
+	select {
+	case resp := <-previewCh:
+		if resp.StatusCode != http.StatusServiceUnavailable {
+			t.Fatalf("expected 503 on preview cancel, got %+v", resp)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for preview cancellation")
+	}
+
+	waitCalls.Lock()
+	gotWaits := waitCount
+	waitCalls.Unlock()
+	if gotWaits != 3 {
+		t.Fatalf("expected 3 host.context.wait calls, got %d", gotWaits)
 	}
 }

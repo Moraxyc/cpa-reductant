@@ -544,6 +544,10 @@ func (r *modelRunner) FindDryRun(ctx context.Context, cfg config.ModelConfig, te
 	if len(texts) == 0 {
 		return nil, nil
 	}
+	parentCtx := ctx
+	if errors.Is(parentCtx.Err(), context.Canceled) {
+		return nil, parentCtx.Err()
+	}
 	dir := cfg.EffectiveDir()
 	r.disk.loadOnce(dir, r.cache)
 
@@ -593,11 +597,17 @@ func (r *modelRunner) FindDryRun(ctx context.Context, cfg config.ModelConfig, te
 	}
 
 	for i, piece := range units {
+		if errors.Is(parentCtx.Err(), context.Canceled) {
+			return nil, parentCtx.Err()
+		}
 		if ctx.Err() != nil {
 			break
 		}
 		found, ferr := r.analyzePieceReadOnly(ctx, m, piece, leftBytes[i])
 		if ferr != nil {
+			if errors.Is(parentCtx.Err(), context.Canceled) {
+				return nil, parentCtx.Err()
+			}
 			if errors.Is(ferr, context.DeadlineExceeded) || errors.Is(ferr, context.Canceled) {
 				break
 			}
@@ -641,6 +651,10 @@ func (r *modelRunner) FindDryRun(ctx context.Context, cfg config.ModelConfig, te
 func (r *modelRunner) Find(ctx context.Context, cfg config.ModelConfig, texts []string) ([][]redact.Found, error) {
 	if len(texts) == 0 {
 		return nil, nil
+	}
+	parentCtx := ctx
+	if errors.Is(parentCtx.Err(), context.Canceled) {
+		return nil, parentCtx.Err()
 	}
 	dir := cfg.EffectiveDir()
 	r.disk.loadOnce(dir, r.cache)
@@ -703,12 +717,18 @@ func (r *modelRunner) Find(ctx context.Context, cfg config.ModelConfig, texts []
 				break
 			}
 		}
+		if errors.Is(parentCtx.Err(), context.Canceled) {
+			return nil, parentCtx.Err()
+		}
 		if ctx.Err() != nil {
 			timedOut = true
 			break
 		}
 		didRun, err := r.analyzePiece(ctx, m, u.text, leftBytes[idx])
 		if err != nil {
+			if errors.Is(parentCtx.Err(), context.Canceled) {
+				return nil, parentCtx.Err()
+			}
 			if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 				timedOut = true
 				break

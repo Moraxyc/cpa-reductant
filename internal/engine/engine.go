@@ -778,7 +778,13 @@ func (e *Engine) MaskRequest(ctx context.Context, meta RequestMeta, body []byte)
 				Error:               modelErr.Error(),
 			})
 		}
-		e.logEvent("warn", meta.HostCallbackID, "cpa-reductant strict local model unavailable", map[string]any{
+		logLevel := "warn"
+		logMsg := "cpa-reductant strict local model unavailable"
+		if errors.Is(modelErr, context.Canceled) {
+			logLevel = "debug"
+			logMsg = "cpa-reductant request redaction canceled"
+		}
+		e.logEvent(logLevel, meta.HostCallbackID, logMsg, map[string]any{
 			"protocol": meta.Protocol,
 			"model":    meta.Model,
 			"error":    modelErr.Error(),

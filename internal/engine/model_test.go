@@ -1073,3 +1073,71 @@ func TestPreviewDryRunDoesNotMutateModelState(t *testing.T) {
 		t.Fatalf("timeout preview mutated partialTimeouts/behind/latency: %+v", stAfter)
 	}
 }
+
+func TestModelFindAndDryRunRespectContextCancellation(t *testing.T) {
+	dir := writeMarkerModelDir(t)
+	eng := New(&config.Config{
+		Model: config.ModelConfig{
+			Enabled: true,
+			Dir:     dir,
+			Strict:  false,
+			WaitMS:  5000,
+		},
+	})
+	defer eng.Close()
+
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	defer close(release)
+	eng.model.loader = func(string) (spanFinder, error) {
+		return fakeSpanFinder{fn: func(text string) []guard.Span {
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-release
+			return nil
+		}}, nil
+	}
+
+	ctxFind, cancelFind := context.WithCancel(context.Background())
+	findErrCh := make(chan error, 1)
+	go func() {
+		_, err := eng.MaskJSONContext(ctxFind, "openai", []byte(`{"messages":[{"role":"user","content":"Hello Alice Smith"}]}`))
+		findErrCh <- err
+	}()
+	<-started
+	cancelFind()
+	select {
+	case err := <-findErrCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected MaskJSONContext to return context.Canceled, got %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for MaskJSONContext cancellation")
+	}
+
+	// DryRun must also abort immediately when parent context is canceled.
+	ctxDry, cancelDry := context.WithCancel(context.Background())
+	dryErrCh := make(chan error, 1)
+	go func() {
+		_, err := eng.PreviewWithOptions(ctxDry, PreviewRequest{
+			Text: "Check Alice Smith",
+			Mode: PreviewModeText,
+		})
+		dryErrCh <- err
+	}()
+	cancelDry()
+	select {
+	case err := <-dryErrCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected PreviewWithOptions to return context.Canceled, got %v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for PreviewWithOptions cancellation")
+	}
+
+	if st := eng.ModelStatus(); st.PartialTimeouts != 0 || st.Behind {
+		t.Fatalf("parent cancellation must not trip partial timeout or behind breaker: %+v", st)
+	}
+}

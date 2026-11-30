@@ -2,7 +2,7 @@
 
 # PII 识别模型
 
-内建规则覆盖密钥、邮箱、手机号等结构化内容。如果需要进一步识别人名、地址、机构名等非结构化隐私，可以启用内嵌本地模型 `astrlink-guard`（约 39 MB int8 BERT，CPU / macOS CoreML），或接入远程 HTTP NER 服务。
+内建规则覆盖密钥、邮箱、手机号等结构化内容。如果需要进一步识别人名、地址、机构名等非结构化隐私，可以启用内嵌本地模型 `astrlink-guard`（约 39 MB int8 BERT，CPU / macOS CoreML / Windows 与 Linux Intel NPU Level Zero），或接入远程 HTTP NER 服务。
 
 本地 CPU 推理在长文本下较慢且受 `wait_ms` 约束，不需要非结构化 PII 识别时保持关闭即可。
 

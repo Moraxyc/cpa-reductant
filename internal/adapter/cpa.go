@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/moraxyc/cpa-reductant/internal/config"
@@ -73,6 +74,11 @@ type executorRequest struct {
 	StreamID       string `json:"stream_id"`
 }
 
+type managementRequest struct {
+	pluginapi.ManagementRequest
+	HostCallbackID string `json:"host_callback_id"`
+}
+
 type modelRequest struct {
 	pluginapi.HostModelExecutionRequest
 	HostCallbackID string `json:"host_callback_id"`
@@ -87,13 +93,14 @@ type streamUpdate struct {
 }
 
 type Plugin struct {
-	engine          *engine.Engine
-	host            HostCaller
-	sessionsMu      sync.Mutex
-	sessions        map[string]*interceptSession
-	lifecycleMu     sync.RWMutex
-	lifecycleCtx    context.Context
-	lifecycleCancel context.CancelFunc
+	engine            *engine.Engine
+	host              HostCaller
+	hostSchemaVersion atomic.Uint32
+	sessionsMu        sync.Mutex
+	sessions          map[string]*interceptSession
+	lifecycleMu       sync.RWMutex
+	lifecycleCtx      context.Context
+	lifecycleCancel   context.CancelFunc
 }
 
 type interceptSession struct {
@@ -169,6 +176,26 @@ func (p *Plugin) ensureLifecycleContext() {
 	p.lifecycleMu.Unlock()
 }
 
+// withHostContext links model-enabled request work to CPA v11+ host.context.wait
+// cancellation signals without adding RPC overhead to fast rules-only paths.
+func (p *Plugin) withHostContext(callbackID string, modelEnabled bool) (context.Context, context.CancelFunc) {
+	base := p.requestContext()
+	if !modelEnabled || p == nil || p.host == nil || strings.TrimSpace(callbackID) == "" || p.hostSchemaVersion.Load() < pluginabi.SchemaVersionSchedulerPickCancel {
+		return base, func() {}
+	}
+	ctx, cancel := context.WithCancel(base)
+	go func() {
+		var resp pluginapi.HostContextWaitResponse
+		err := p.host.Call(pluginabi.MethodHostContextWait, pluginapi.HostContextWaitRequest{
+			HostCallbackID: callbackID,
+		}, &resp)
+		if err == nil && resp.Done {
+			cancel()
+		}
+	}()
+	return ctx, cancel
+}
+
 func (p *Plugin) Shutdown() {
 	if p == nil {
 		return
@@ -193,12 +220,16 @@ func (p *Plugin) Dispatch(method string, input []byte) (any, error) {
 	case pluginabi.MethodPluginRegister, pluginabi.MethodPluginReconfigure:
 		p.ensureLifecycleContext()
 		var request struct {
-			Config []byte `json:"config_yaml"`
+			Config        []byte `json:"config_yaml"`
+			SchemaVersion uint32 `json:"schema_version"`
 		}
 		if len(input) != 0 {
 			if err := json.Unmarshal(input, &request); err != nil {
 				return nil, err
 			}
+			p.hostSchemaVersion.Store(request.SchemaVersion)
+		} else {
+			p.hostSchemaVersion.Store(0)
 		}
 		cfg, err := config.Parse(request.Config)
 		if err != nil {
@@ -362,7 +393,7 @@ func (p *Plugin) Dispatch(method string, input []byte) (any, error) {
 			},
 		}, nil
 	case pluginabi.MethodManagementHandle:
-		var request pluginapi.ManagementRequest
+		var request managementRequest
 		if err := json.Unmarshal(input, &request); err != nil {
 			return nil, err
 		}
@@ -378,13 +409,13 @@ func (p *Plugin) Dispatch(method string, input []byte) (any, error) {
 	}
 }
 
-func (p *Plugin) handleManagement(req pluginapi.ManagementRequest) pluginapi.ManagementResponse {
+func (p *Plugin) handleManagement(req managementRequest) pluginapi.ManagementResponse {
 	method := strings.ToUpper(strings.TrimSpace(req.Method))
 	if method == "" {
 		method = http.MethodGet
 	}
 	if method == http.MethodGet && isResourceUIPath(req.Path) {
-		return renderPortalHTML(resolveLocale(req))
+		return renderPortalHTML(resolveLocale(req.ManagementRequest))
 	}
 	path := normalizeManagementPath(req.Path)
 	switch {
@@ -408,7 +439,7 @@ func (p *Plugin) handleManagement(req pluginapi.ManagementRequest) pluginapi.Man
 			}
 		}
 		st := p.engine.StatusWithOptions(eventLimit, actionFilter)
-		if path == managementUIPath || wantsHTML(req) {
+		if path == managementUIPath || wantsHTML(req.ManagementRequest) {
 			baseURL := managementBasePath + managementUIPath
 			if path == managementStatusPath {
 				baseURL = managementBasePath + managementStatusPath + "?format=html"
@@ -421,7 +452,7 @@ func (p *Plugin) handleManagement(req pluginapi.ManagementRequest) pluginapi.Man
 				Preview:      managementBasePath + managementPreviewPath,
 				DebugCapture: managementBasePath + managementDebugCapturePath,
 			}
-			return renderDashboardHTML(st, routes, actionFilter, eventLimit, refreshSec, resolveLocale(req), explicitLang)
+			return renderDashboardHTML(st, routes, actionFilter, eventLimit, refreshSec, resolveLocale(req.ManagementRequest), explicitLang)
 		}
 		return jsonManagementResponse(http.StatusOK, st)
 	case method == http.MethodGet && path == managementMetricsPath:
@@ -441,12 +472,19 @@ func (p *Plugin) handleManagement(req pluginapi.ManagementRequest) pluginapi.Man
 		if err := json.Unmarshal(req.Body, &body); err != nil {
 			return jsonManagementResponse(http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 		}
-		res, err := p.engine.PreviewWithOptions(p.requestContext(), body)
+		resolved := p.engine.Config().ResolvePolicy(body.Protocol, body.Model)
+		modelEnabled := resolved.Model.Enabled
+		if body.Override != nil && body.Override.Model != nil && body.Override.Model.Enabled != nil {
+			modelEnabled = *body.Override.Model.Enabled
+		}
+		ctx, cancel := p.withHostContext(req.HostCallbackID, modelEnabled)
+		defer cancel()
+		res, err := p.engine.PreviewWithOptions(ctx, body)
 		if err != nil {
 			if errors.Is(err, engine.ErrInvalidPreviewRequest) {
 				return jsonManagementResponse(http.StatusBadRequest, map[string]string{"error": err.Error()})
 			}
-			if errors.Is(err, engine.ErrModelUnavailable) {
+			if errors.Is(err, engine.ErrModelUnavailable) || errors.Is(err, context.Canceled) {
 				return jsonManagementResponse(http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
 			}
 			return jsonManagementResponse(http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -663,7 +701,10 @@ func (p *Plugin) handleRequestInterceptBefore(req requestInterceptRequest) plugi
 	}
 	callerScope, _ := req.Metadata[pluginapi.CallerScopeMetadataKey].(string)
 	captureID := p.engine.BeginCapture()
-	masked, err := p.engine.MaskRequest(p.requestContext(), engine.RequestMeta{
+	modelEnabled := p.engine.Config().ResolvePolicy(protocol, model).Model.Enabled
+	ctx, cancel := p.withHostContext(req.HostCallbackID, modelEnabled)
+	defer cancel()
+	masked, err := p.engine.MaskRequest(ctx, engine.RequestMeta{
 		Route:          model,
 		Protocol:       protocol,
 		Model:          model,
@@ -676,7 +717,7 @@ func (p *Plugin) handleRequestInterceptBefore(req requestInterceptRequest) plugi
 		if errors.Is(err, engine.ErrBlocked) {
 			return jsonTerminationResponse(http.StatusBadRequest, "invalid_request_error", "redaction_blocked", err.Error())
 		}
-		if errors.Is(err, engine.ErrModelUnavailable) {
+		if errors.Is(err, engine.ErrModelUnavailable) || errors.Is(err, context.Canceled) {
 			return jsonTerminationResponse(http.StatusServiceUnavailable, "api_error", pluginabi.ErrorCodeRequestScoped, err.Error())
 		}
 		return jsonTerminationResponse(http.StatusInternalServerError, "api_error", "redaction_error", err.Error())
@@ -891,7 +932,10 @@ func (p *Plugin) prepareModelRequest(request executorRequest, stream bool) (mode
 	}
 	callerScope, _ := request.Metadata[pluginapi.CallerScopeMetadataKey].(string)
 	captureID := p.engine.BeginCapture()
-	masked, err := p.engine.MaskRequest(p.requestContext(), engine.RequestMeta{
+	modelEnabled := p.engine.Config().ResolvePolicy(entryProtocol, request.Model).Model.Enabled
+	ctx, cancel := p.withHostContext(request.HostCallbackID, modelEnabled)
+	defer cancel()
+	masked, err := p.engine.MaskRequest(ctx, engine.RequestMeta{
 		Route:          request.Model,
 		Protocol:       entryProtocol,
 		Model:          request.Model,
@@ -904,7 +948,7 @@ func (p *Plugin) prepareModelRequest(request executorRequest, stream bool) (mode
 		if errors.Is(err, engine.ErrBlocked) {
 			return modelRequest{}, pluginabi.NewError("redaction_blocked", err.Error(), http.StatusBadRequest)
 		}
-		if errors.Is(err, engine.ErrModelUnavailable) {
+		if errors.Is(err, engine.ErrModelUnavailable) || errors.Is(err, context.Canceled) {
 			return modelRequest{}, pluginabi.NewError(pluginabi.ErrorCodeRequestScoped, err.Error(), http.StatusServiceUnavailable)
 		}
 		return modelRequest{}, err

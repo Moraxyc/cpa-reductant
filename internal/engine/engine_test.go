@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/moraxyc/cpa-reductant/internal/config"
+	"github.com/yetone/magpie/pkg/guard"
 	"github.com/yetone/magpie/pkg/redact"
 )
 
@@ -588,5 +589,50 @@ func TestEnginePreviewJSONMatchesMaskJSONDefinitions(t *testing.T) {
 	}
 	if strings.Contains(prev.Masked, "desc "+word) || strings.Contains(prev.Masked, "tool "+word) || strings.Contains(prev.Masked, "body "+word) {
 		t.Fatalf("expected descriptions and user content masked: %s", prev.Masked)
+	}
+}
+
+func TestEngineAllowWildcardsAndPhoneContext(t *testing.T) {
+	dir := writeMarkerModelDir(t)
+	eng := New(&config.Config{
+		Rules: []config.RuleConfig{
+			{Kind: "SECRET", Regex: `binedge-rule-[0-9]{4}`},
+		},
+		Allow: []string{"binedge-*", "*@ops.kelvarn.io", "sk-*"},
+		Model: config.ModelConfig{
+			Enabled: true,
+			Dir:     dir,
+		},
+	})
+	defer eng.Close()
+
+	eng.model.loader = func(string) (spanFinder, error) {
+		return fakeSpanFinder{fn: func(text string) []guard.Span {
+			var spans []guard.Span
+			for _, tok := range []string{"binedge-7b0pfgcdddd3", "edgebin-7b0pfgcdddd3"} {
+				if idx := strings.Index(text, tok); idx >= 0 {
+					spans = append(spans, guard.Span{Start: idx, End: idx + len(tok), Label: "common_secret", Score: 0.95})
+				}
+			}
+			return spans
+		}}, nil
+	}
+
+	req := `{"messages":[{"role":"user","content":"route binedge-7b0pfgcdddd3 other edgebin-7b0pfgcdddd3 custom binedge-rule-1234 key sk-ant-api03-1234567890abcdefghij mail oncall@ops.kelvarn.io other alice@other.kelvarn.io trace_id=13800138100 size=13800138100 bytes phone=+8613800138015"}]}`
+	maskedBytes, err := eng.MaskJSON("allow-wild-route", []byte(req))
+	if err != nil {
+		t.Fatalf("MaskJSON: %v", err)
+	}
+	masked := string(maskedBytes)
+
+	for _, kept := range []string{"binedge-7b0pfgcdddd3", "oncall@ops.kelvarn.io", "trace_id=13800138100", "size=13800138100 bytes"} {
+		if !strings.Contains(masked, kept) {
+			t.Fatalf("expected %q to stay unmasked, got %s", kept, masked)
+		}
+	}
+	for _, mustMask := range []string{"edgebin-7b0pfgcdddd3", "binedge-rule-1234", "sk-ant-api03-1234567890abcdefghij", "alice@other.kelvarn.io", "+8613800138015"} {
+		if strings.Contains(masked, mustMask) {
+			t.Fatalf("expected %q to be masked, got %s", mustMask, masked)
+		}
 	}
 }

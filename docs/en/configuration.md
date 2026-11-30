@@ -27,7 +27,7 @@ plugins:
       words: [example-private-term] # Literal terms to mask
       words_any_case: false
       words_whole: false
-      allow: [ops@example.org]      # Exact values kept in plaintext
+      allow: [ops@example.org]      # Exact values or * wildcards kept in plaintext
       # rules:                      # Max 32 custom rules; set either prefix or regex
       #   - kind: CORP_KEY
       #     prefix: crp_
@@ -92,6 +92,7 @@ Every entry whose `models`, `exclude_models`, and `protocols` match the request 
 
 - `home`, `userhost`, `ip`, and `bucket` default to `false` so local file paths and common addresses are not masked in coding sessions.
 - If a value appears in both `words` and `allow`, `words` wins.
+- `allow` supports case-insensitive `*` wildcards (requiring at least 4 non-`*` characters) for personal data, network names, and model/keyword-detected `SECRET` values; wildcards never bypass API keys, crypto wallets, custom `rules`, or `words`.
 - `rules` is capped at 32 entries; each entry sets `kind` plus either `prefix` or `regex` (not both).
 - `actions` values: `mask` (replace and restore), `warn` (keep plaintext, emit audit event and host log), `block` (reject with HTTP `400` before forwarding upstream).
 - An explicit `actions.TERM` overrides `block_terms: true`.
@@ -116,6 +117,6 @@ Both JSON and streaming SSE are supported unless noted:
 
 ## Limitations
 
-- In-process inference supports `astrlink-guard` on CPU and macOS CoreML. For GPU or remote inference, use `model.provider: http` with an external generic or Presidio-compatible NER server.
+- In-process inference supports `astrlink-guard` on CPU, macOS CoreML, and Windows/Linux Intel NPU (Level Zero). For GPU or remote inference, use `model.provider: http` with an external generic or Presidio-compatible NER server.
 - CPA Home mode and `/v1/alpha/search` are not supported (CPA host limitation).
 - With `scope_isolation: false`, restoration state is shared across the process. If the plugin unloads or routing fails, CPA falls back to its normal upstream routing.

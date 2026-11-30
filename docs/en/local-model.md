@@ -2,7 +2,7 @@
 
 # PII Detection Model
 
-Built-in rules cover structured values like API keys, emails, and phone numbers. To also catch unstructured PII (names, addresses, organizations), enable either the embedded local model `astrlink-guard` (~39 MB int8 BERT, CPU / macOS CoreML) or a remote HTTP NER service.
+Built-in rules cover structured values like API keys, emails, and phone numbers. To also catch unstructured PII (names, addresses, organizations), enable either the embedded local model `astrlink-guard` (~39 MB int8 BERT, CPU / macOS CoreML / Windows & Linux Intel NPU via Level Zero) or a remote HTTP NER service.
 
 Because local CPU inference is slower on long inputs and bounded by `wait_ms`, leave it disabled unless you need unstructured PII detection.
 
