@@ -16,7 +16,7 @@
       inputs.nixpkgs-lib.follows = "nixpkgs";
     };
     magpie = {
-      url = "github:yetone/magpie/v0.1.4873";
+      url = "github:yetone/magpie/v0.1.5159";
       flake = false;
     };
   };
