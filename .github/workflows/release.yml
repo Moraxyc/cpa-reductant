@@ -132,6 +132,10 @@ jobs:
     needs: [build-nix-portable, build-darwin]
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: lib-*
@@ -155,6 +159,16 @@ jobs:
           path: dist/release/
           if-no-files-found: error
 
+      - name: Generate release notes
+        id: git-cliff
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
+        env:
+          OUTPUT: ${{ runner.temp }}/release-notes.md
+        with:
+          config: cliff.toml
+          args: --current --strip all
+
       - if: startsWith(github.ref, 'refs/tags/v')
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3
         id: app-token
@@ -171,7 +185,7 @@ jobs:
         run: |
           set -euo pipefail
           if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --title "$GITHUB_REF_NAME" --notes-file "${{ steps.git-cliff.outputs.changelog }}"
           fi
           gh release upload "$GITHUB_REF_NAME" dist/release/*.zip dist/release/checksums.txt --clobber
-          gh release edit "$GITHUB_REF_NAME" --draft=false
+          gh release edit "$GITHUB_REF_NAME" --notes-file "${{ steps.git-cliff.outputs.changelog }}" --draft=false

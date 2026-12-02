@@ -1,0 +1,45 @@
+[changelog]
+header = ""
+body = """
+{%- if not version %}## Unreleased
+{% endif -%}
+{%- for group, commits in commits | group_by(attribute="group") %}
+### {{ group | striptags | trim }}
+{% for commit in commits %}
+- {% if commit.breaking %}**BREAKING** {% endif %}{% if commit.scope and commit.scope != "deps" %}**{{ commit.scope }}:** {% endif %}{{ commit.message | upper_first }} ([{{ commit.id | truncate(length=7, end="") }}](https://github.com/Moraxyc/cpa-reductant/commit/{{ commit.id }}))
+{%- endfor %}
+{% endfor -%}
+{%- if version and previous.version %}
+
+**Full Changelog**: https://github.com/Moraxyc/cpa-reductant/compare/{{ previous.version }}...{{ version }}
+{%- elif version %}
+
+**Full Changelog**: https://github.com/Moraxyc/cpa-reductant/commits/{{ version }}
+{%- endif %}
+"""
+footer = ""
+trim = true
+
+[git]
+conventional_commits = true
+filter_unconventional = false
+split_commits = false
+protect_breaking_commits = false
+filter_commits = false
+topo_order = false
+sort_commits = "newest"
+tag_pattern = "v[0-9].*"
+commit_parsers = [
+  { message = "^chore:\\s*(prepare )?release\\b", skip = true },
+  { message = "^style", skip = true },
+  { message = "^feat", group = "<!-- 0 -->Features" },
+  { message = "^fix", group = "<!-- 1 -->Bug Fixes" },
+  { message = "^perf", group = "<!-- 2 -->Performance" },
+  { message = "^refactor", group = "<!-- 3 -->Refactoring" },
+  { message = "^chore\\(deps\\)", group = "<!-- 4 -->Dependencies" },
+  { message = "^docs", group = "<!-- 5 -->Documentation" },
+  { message = "^test", group = "<!-- 6 -->Tests" },
+  { message = "^(build|ci)", group = "<!-- 7 -->Build & CI" },
+  { message = "^chore", group = "<!-- 8 -->Miscellaneous" },
+  { message = ".*", group = "<!-- 8 -->Miscellaneous" },
+]
