@@ -1,11 +1,11 @@
 package engine
 
 import (
-	"bufio"
 	"bytes"
 	"encoding/binary"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sync"
@@ -195,86 +195,101 @@ func (d *diskCache) writeFile(dir string, cache *textLRU) error {
 }
 
 func encodeDiskCache(entries []lruEntry) []byte {
-	var b bytes.Buffer
-	b.WriteString(diskCacheMagic)
-	_ = binary.Write(&b, binary.LittleEndian, uint32(len(entries)))
+	size := len(diskCacheMagic) + 4
 	for _, en := range entries {
-		b.Write(en.k[:])
 		count := min(len(en.fs), 0xffff)
-		_ = binary.Write(&b, binary.LittleEndian, uint16(count))
+		size += 34
+		for _, f := range en.fs[:count] {
+			size += 13 + min(len(f.Label), 255)
+		}
+	}
+	b := make([]byte, 0, size)
+	b = append(b, diskCacheMagic...)
+	b = binary.LittleEndian.AppendUint32(b, uint32(len(entries)))
+	for _, en := range entries {
+		b = append(b, en.k[:]...)
+		count := min(len(en.fs), 0xffff)
+		b = binary.LittleEndian.AppendUint16(b, uint16(count))
 		for _, f := range en.fs[:count] {
 			label := f.Label
 			if len(label) > 255 {
 				label = label[:255]
 			}
-			_ = binary.Write(&b, binary.LittleEndian, uint32(f.Start))
-			_ = binary.Write(&b, binary.LittleEndian, uint32(f.End))
-			_ = binary.Write(&b, binary.LittleEndian, float32(f.Score))
-			b.WriteByte(byte(len(label)))
-			b.WriteString(label)
+			b = binary.LittleEndian.AppendUint32(b, uint32(f.Start))
+			b = binary.LittleEndian.AppendUint32(b, uint32(f.End))
+			b = binary.LittleEndian.AppendUint32(b, math.Float32bits(float32(f.Score)))
+			b = append(b, byte(len(label)))
+			b = append(b, label...)
 		}
 	}
-	return b.Bytes()
+	return b
 }
 
 func decodeDiskCache(b []byte) ([]lruEntry, error) {
 	if !bytes.HasPrefix(b, []byte(diskCacheMagic)) {
 		return nil, errBadDiskCache
 	}
-	r := bufio.NewReader(bytes.NewReader(b[len(diskCacheMagic):]))
-	var n uint32
-	if err := binary.Read(r, binary.LittleEndian, &n); err != nil {
-		return nil, err
+	p := b[len(diskCacheMagic):]
+	if len(p) < 4 {
+		return nil, io.ErrUnexpectedEOF
 	}
+	n := binary.LittleEndian.Uint32(p)
+	p = p[4:]
 	if n > uint32(len(b)/34) {
 		return nil, errBadDiskCache
 	}
+	const spanHeaderBytes = 12
+	labels := make(map[string]string)
 	out := make([]lruEntry, 0, n)
 	for range n {
-		var e lruEntry
-		if _, err := io.ReadFull(r, e.k[:]); err != nil {
-			return nil, err
+		if len(p) < 34 {
+			return nil, io.ErrUnexpectedEOF
 		}
-		var spans uint16
-		if err := binary.Read(r, binary.LittleEndian, &spans); err != nil {
-			return nil, err
+		var e lruEntry
+		copy(e.k[:], p[:32])
+		spans := int(binary.LittleEndian.Uint16(p[32:]))
+		p = p[34:]
+		if spans > len(p)/(spanHeaderBytes+1) {
+			return nil, io.ErrUnexpectedEOF
 		}
 		if spans > 0 {
 			e.fs = make([]redact.Found, 0, spans)
 		}
 		for range spans {
-			var se [2]uint32
-			if err := binary.Read(r, binary.LittleEndian, &se); err != nil {
-				return nil, err
+			if len(p) < spanHeaderBytes+1 {
+				return nil, io.ErrUnexpectedEOF
 			}
-			var score float32
-			if err := binary.Read(r, binary.LittleEndian, &score); err != nil {
-				return nil, err
-			}
+			start := binary.LittleEndian.Uint32(p)
+			end := binary.LittleEndian.Uint32(p[4:])
+			score := math.Float32frombits(binary.LittleEndian.Uint32(p[8:]))
 			if !(score >= 0 && score <= 1) {
 				return nil, errBadDiskCache
 			}
-			l, err := r.ReadByte()
-			if err != nil {
-				return nil, err
+			l := int(p[spanHeaderBytes])
+			p = p[spanHeaderBytes+1:]
+			if len(p) < l {
+				return nil, io.ErrUnexpectedEOF
 			}
-			label := make([]byte, l)
-			if _, err := io.ReadFull(r, label); err != nil {
-				return nil, err
-			}
-			if se[0] >= se[1] {
+			name := p[:l]
+			p = p[l:]
+			if start >= end {
 				return nil, errBadDiskCache
 			}
+			label, ok := labels[string(name)]
+			if !ok {
+				label = string(name)
+				labels[label] = label
+			}
 			e.fs = append(e.fs, redact.Found{
-				Start: int(se[0]),
-				End:   int(se[1]),
-				Label: string(label),
+				Start: int(start),
+				End:   int(end),
+				Label: label,
 				Score: float64(score),
 			})
 		}
 		out = append(out, e)
 	}
-	if _, err := r.ReadByte(); err != io.EOF {
+	if len(p) > 0 {
 		return nil, errBadDiskCache
 	}
 	return out, nil

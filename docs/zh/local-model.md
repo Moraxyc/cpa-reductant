@@ -59,7 +59,7 @@ model:
   - `true`：权重缺失或损坏时返回 HTTP `503`（不触发 CPA 上游凭据冷却）。连续超时后，单次等待上限会临时收紧到 `2000ms`，待推理恢复后解除。
 - `wait_ms`：单次请求等待模型推理的毫秒上限（默认：非严格模式 `2000`，严格模式 `15000`）。
 - `mirror`：自定义下载镜像（留空时按 `huggingface.co` → `hf-mirror.com` 回退）。
-- 缓存：文本按 4 KB 分块，结合内存 LRU 与磁盘缓存（`<dir>/found-<rev>.bin`，仅保存哈希与字节偏移，不存原文）。
+- 缓存：文本按 4 KB 分块，结合内存 LRU 与磁盘缓存（`<dir>/found-<rev>.bin`，仅保存哈希与字节偏移，不存原文）。在 Unix（`linux`/`darwin`）上，模型目录可写时首次加载会生成预转置权重缓存 `<dir>/model_int8.onnx.prep`（约 22 MB）并以只读 `mmap` 映射（只读目录或 Windows 自动回退堆内存）。
 
 ## 5. 远程 HTTP NER（`provider: http`）
 

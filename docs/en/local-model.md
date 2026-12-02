@@ -59,7 +59,7 @@ model:
   - `true`: returns HTTP `503` if weights are missing or invalid (without triggering CPA upstream credential cooldown). After consecutive timeouts on uncached text, the per-request wait cap tightens to `2000ms` until inference recovers.
 - `wait_ms`: per-request wait cap in milliseconds (defaults: `2000` non-strict, `15000` strict).
 - `mirror`: custom download mirror URL (replaces the default `huggingface.co` → `hf-mirror.com` fallback).
-- Caching: inputs are split into 4 KB chunks with an in-memory LRU cache and an on-disk cache (`<dir>/found-<rev>.bin`) storing hashes and byte offsets only.
+- Caching: inputs are split into 4 KB chunks with an in-memory LRU cache and an on-disk cache (`<dir>/found-<rev>.bin`) storing hashes and byte offsets only. On Unix (`linux`/`darwin`), `astrlink-guard` mmaps weight files read-only and stores a pre-transposed layout at `<dir>/model_int8.onnx.prep` (~22 MB) when writable (falling back to heap when read-only or on Windows).
 
 ## 5. Remote HTTP NER (`provider: http`)
 

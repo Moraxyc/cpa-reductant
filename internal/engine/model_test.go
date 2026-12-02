@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,9 +21,11 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/moraxyc/cpa-reductant/internal/config"
 	"github.com/yetone/magpie/pkg/guard"
+	"github.com/yetone/magpie/pkg/redact"
 )
 
 type fakeSpanFinder struct {
@@ -1139,5 +1142,53 @@ func TestModelFindAndDryRunRespectContextCancellation(t *testing.T) {
 
 	if st := eng.ModelStatus(); st.PartialTimeouts != 0 || st.Behind {
 		t.Fatalf("parent cancellation must not trip partial timeout or behind breaker: %+v", st)
+	}
+}
+
+func TestDiskCacheCodecAndLabelSharing(t *testing.T) {
+	lru := newTextLRU(10)
+	want := make(map[[32]byte][]redact.Found)
+	for i, text := range []string{"alpha", "beta", "gamma"} {
+		k := sha256.Sum256([]byte(text))
+		fs := []redact.Found{
+			{Start: 0, End: 3 + i, Label: string([]byte("private_url")), Score: 0.5},
+			{Start: 4, End: 8, Label: string([]byte("private_person")), Score: 1},
+			{Start: 9, End: 12 + i, Label: string([]byte("private_url")), Score: 0.25},
+		}
+		want[k] = fs
+		lru.put(k, fs)
+	}
+	emptyKey := sha256.Sum256([]byte("empty"))
+	lru.put(emptyKey, nil)
+
+	encoded := encodeDiskCache(lru.snapshotOldestFirst())
+	decoded, err := decodeDiskCache(encoded)
+	if err != nil {
+		t.Fatalf("decodeDiskCache: %v", err)
+	}
+	if len(decoded) != 4 {
+		t.Fatalf("got %d entries, want 4", len(decoded))
+	}
+
+	urlPtrs := make(map[*byte]bool)
+	for _, entry := range decoded {
+		if !reflect.DeepEqual(entry.fs, want[entry.k]) && !(len(entry.fs) == 0 && want[entry.k] == nil) {
+			t.Fatalf("decoded spans mismatch: got=%v want=%v", entry.fs, want[entry.k])
+		}
+		for _, f := range entry.fs {
+			if f.Label == "private_url" {
+				urlPtrs[unsafe.StringData(f.Label)] = true
+			}
+		}
+	}
+	if len(urlPtrs) != 1 {
+		t.Fatalf("expected shared string backing for private_url, got %d distinct allocations", len(urlPtrs))
+	}
+
+	if _, err := decodeDiskCache(append(slices.Clone(encoded), 0x00)); err == nil {
+		t.Fatal("expected error for trailing bytes")
+	}
+	if _, err := decodeDiskCache(encoded[:len(encoded)-1]); err == nil {
+		t.Fatal("expected error for truncated cache")
 	}
 }
