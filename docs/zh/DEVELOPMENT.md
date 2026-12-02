@@ -115,4 +115,4 @@ CPA_BIN=/path/to/cliproxyapi go test -v ./test/...
    go mod tidy
    ```
 3. 核对上游 `sdk/translator`、`internal/constant` 的协议变更（同步到 `internal/config/config.go` 和 `internal/adapter/cpa.go`），以及 `sdk/pluginabi`、`sdk/pluginapi`、`sdk/cliproxy/executor` 的 ABI 或 metadata 变动。
-4. 如 `nixpkgs` 已同步新版 `cliproxyapi`，执行 `nix flake lock --update-input nixpkgs`，更新 `nix/package.nix` 中的 `vendorHash`，再跑 `nix flake check --print-build-logs`。
+4. 同步 `dev/flake.nix` 中的 `inputs.cliproxyapi.url` 与 `dev/flake-module.nix` 中的 `version` / `vendorHash`，更新锁文件（`nix flake lock ./dev`）使 dev shell 与冒烟测试使用新版 `cliproxyapi`；同时更新 `nix/package.nix` 中的 `vendorHash`（如 `nixpkgs` 已同步亦可 `nix flake lock --update-input nixpkgs`），再跑 `nix flake check --print-build-logs`。

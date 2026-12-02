@@ -6,6 +6,15 @@
 
   perSystem =
     { config, pkgs, ... }:
+    let
+      cliproxyapi = pkgs.cliproxyapi.overrideAttrs (
+        _finalAttrs: _prevAttrs: {
+          version = "8.1.8";
+          src = inputs.cliproxyapi;
+          vendorHash = "sha256-WUbMD30d1CU1KWFey8dIG0K/lO4TCObiuDJowITRwk8=";
+        }
+      );
+    in
     {
       treefmt = {
         projectRootFile = "flake.nix";
@@ -24,9 +33,10 @@
           {
             package = config.packages.cpa-reductant;
           }
-      // pkgs.lib.optionalAttrs (pkgs.lib.meta.availableOn pkgs.stdenv.hostPlatform pkgs.cliproxyapi) {
+      // pkgs.lib.optionalAttrs (pkgs.lib.meta.availableOn pkgs.stdenv.hostPlatform cliproxyapi) {
         smoke = pkgs.callPackage ../nix/smoke-test.nix {
           inherit (config.packages) cpa-reductant;
+          inherit cliproxyapi;
         };
       }
       // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
@@ -40,6 +50,7 @@
       // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
         smoke-portable = pkgs.callPackage ../nix/smoke-test.nix {
           inherit (config.packages) cpa-reductant;
+          inherit cliproxyapi;
           pluginPkg = config.packages.portable-linux-amd64;
           name = "${config.packages.cpa-reductant.pname}-portable-smoke-test-${config.packages.cpa-reductant.version}";
         };
@@ -47,21 +58,22 @@
       // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "aarch64-linux") {
         smoke-portable = pkgs.callPackage ../nix/smoke-test.nix {
           inherit (config.packages) cpa-reductant;
+          inherit cliproxyapi;
           pluginPkg = config.packages.portable-linux-arm64;
           name = "${config.packages.cpa-reductant.pname}-portable-smoke-test-${config.packages.cpa-reductant.version}";
         };
       };
 
       devShells.default = pkgs.mkShell {
-        packages = with pkgs; [
-          go
-          gopls
-          gcc
-          pkg-config
+        packages = [
+          pkgs.go
+          pkgs.gopls
+          pkgs.gcc
+          pkgs.pkg-config
           cliproxyapi
-          curl
-          git
-          jq
+          pkgs.curl
+          pkgs.git
+          pkgs.jq
         ];
 
         MAGPIE_PATCHED_SRC = "${pkgs.magpie-patched}";

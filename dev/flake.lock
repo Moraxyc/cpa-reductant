@@ -1,5 +1,22 @@
 {
   "nodes": {
+    "cliproxyapi": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795791007,
+        "narHash": "sha256-jkx9qG5M7i3lIfde+vnTmC89IHq4bE28pK5xJohdE2Q=",
+        "owner": "router-for-me",
+        "repo": "CLIProxyAPI",
+        "rev": "dbe641f286a489ecb39e3c041c554371e6add864",
+        "type": "github"
+      },
+      "original": {
+        "owner": "router-for-me",
+        "ref": "v8.1.8",
+        "repo": "CLIProxyAPI",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1790149054,
@@ -18,6 +35,7 @@
     },
     "root": {
       "inputs": {
+        "cliproxyapi": "cliproxyapi",
         "treefmt-nix": "treefmt-nix"
       }
     },

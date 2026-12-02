@@ -115,4 +115,4 @@ Set `CPA_PLUGIN_PATH` to reuse an already-built shared library in `test/smoke_te
    go mod tidy
    ```
 3. Check upstream `sdk/translator` and `internal/constant` for protocol changes (`supportedProtocols` in `internal/config/config.go` and `internal/adapter/cpa.go`), and check `sdk/pluginabi`, `sdk/pluginapi`, and `sdk/cliproxy/executor` for ABI or metadata changes.
-4. Update `nixpkgs` if it carries the new `cliproxyapi` (`nix flake lock --update-input nixpkgs`), update `vendorHash` in `nix/package.nix`, and run `nix flake check --print-build-logs`.
+4. Update `inputs.cliproxyapi.url` in `dev/flake.nix` and `version` / `vendorHash` in `dev/flake-module.nix`, refresh `dev/flake.lock` (`nix flake lock ./dev`) so the dev shell and smoke checks use the new `cliproxyapi`; update `vendorHash` in `nix/package.nix` (and optionally `nix flake lock --update-input nixpkgs` when `nixpkgs` catches up), then run `nix flake check --print-build-logs`.
