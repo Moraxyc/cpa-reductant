@@ -109,6 +109,7 @@ Both JSON and streaming SSE are supported unless noted:
 
 - `claude`: `/v1/messages`, `/v1/messages/count_tokens`
 - `openai`: `/v1/chat/completions`, `/v1/completions`
+- `openai-decisions`: `/v1/decisions` (non-streaming JSON)
 - `openai-response`: `/v1/responses`, `/v1/responses/compact`, `/backend-api/codex/responses` (WebSocket client `/v1/responses` is accepted; upstream forwarding uses HTTP)
 - `gemini`: `/v1beta/models/*:generateContent`, `:streamGenerateContent`, `:countTokens`
 - `interactions`: `/v1beta/interactions` (`model` and `agent` requests)

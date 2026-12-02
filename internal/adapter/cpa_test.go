@@ -324,6 +324,9 @@ func TestModelRouteSupportedAndSkippedCases(t *testing.T) {
 	}
 
 	for _, format := range config.SupportedProtocols() {
+		if format == config.ProtocolOpenAIDecisions {
+			continue
+		}
 		resp, err := p.Dispatch(pluginabi.MethodModelRoute, mustJSON(t, routeRequest{
 			SourceFormat:   format,
 			RequestedModel: "any-model",
@@ -372,6 +375,15 @@ func TestModelRouteSupportedAndSkippedCases(t *testing.T) {
 				RequestedModel: "gemini-2.5-flash",
 				Stream:         false,
 				Body:           []byte(`{"generateContentRequest":{"contents":[]}}`),
+			},
+		},
+		{
+			name: "openai decisions",
+			req: routeRequest{
+				SourceFormat:   config.ProtocolOpenAIDecisions,
+				RequestedModel: "gpt-5-decisions",
+				Body:           []byte(`{"model":"gpt-5-decisions","input":"hi","questions":[]}`),
+				Metadata:       map[string]any{requestPathMetadataKey: "/v1/decisions"},
 			},
 		},
 		{
@@ -1535,6 +1547,60 @@ func TestInterceptorFallbackCountTokensGeminiAndNoOps(t *testing.T) {
 	restoredGem := string(afterGem.(pluginapi.ResponseInterceptResponse).Body)
 	if !strings.Contains(restoredGem, term) {
 		t.Fatalf("expected restored gemini response with %q, got %s", term, restoredGem)
+	}
+
+	// 4b. OpenAI Decisions (/v1/decisions) masked & restored via interceptor fallback.
+	beforeDecisions, err := p.Dispatch(pluginabi.MethodRequestInterceptBefore, mustJSON(t, requestInterceptRequest{
+		RequestInterceptRequest: pluginapi.RequestInterceptRequest{
+			RequestID:      "req-openai-decisions",
+			SourceFormat:   config.ProtocolOpenAIDecisions,
+			Model:          "claude-sonnet-test",
+			RequestedModel: "claude-sonnet-test",
+			Body: mustJSON(t, map[string]any{
+				"model":     "claude-sonnet-test",
+				"input":     term,
+				"questions": []any{map[string]any{"type": "predicate", "name": "has_secret", "instructions": "Check text"}},
+			}),
+			Metadata: map[string]any{requestPathMetadataKey: "/v1/decisions"},
+		},
+	}))
+	if err != nil {
+		t.Fatalf("openai-decisions intercept before: %v", err)
+	}
+	maskedDecisions := string(beforeDecisions.(pluginapi.RequestInterceptResponse).Body)
+	if strings.Contains(maskedDecisions, term) {
+		t.Fatalf("expected masked openai-decisions body, got %s", maskedDecisions)
+	}
+	var decisionsMap map[string]any
+	if err := json.Unmarshal([]byte(maskedDecisions), &decisionsMap); err != nil {
+		t.Fatalf("decode masked openai-decisions: %v", err)
+	}
+	decisionsPlaceholder := decisionsMap["input"].(string)
+
+	afterDecisions, err := p.Dispatch(pluginabi.MethodResponseInterceptAfter, mustJSON(t, responseInterceptRequest{
+		ResponseInterceptRequest: pluginapi.ResponseInterceptRequest{
+			Kind:            pluginapi.ResponseInterceptKindExecution,
+			RequestID:       "req-openai-decisions",
+			SourceFormat:    config.ProtocolOpenAIDecisions,
+			Model:           "claude-sonnet-test",
+			RequestedModel:  "claude-sonnet-test",
+			ResponseHeaders: http.Header{"Content-Type": {"application/json"}},
+			Body: mustJSON(t, map[string]any{
+				"model": "claude-sonnet-test",
+				"answers": []any{map[string]any{
+					"type":   "predicate",
+					"name":   "has_secret",
+					"reason": decisionsPlaceholder,
+				}},
+			}),
+		},
+	}))
+	if err != nil {
+		t.Fatalf("openai-decisions intercept after: %v", err)
+	}
+	restoredDecisions := string(afterDecisions.(pluginapi.ResponseInterceptResponse).Body)
+	if !strings.Contains(restoredDecisions, term) {
+		t.Fatalf("expected restored openai-decisions response with %q, got %s", term, restoredDecisions)
 	}
 
 	// 5. Blocked terms terminate with HTTP 400 JSON without creating a session.

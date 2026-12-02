@@ -109,6 +109,7 @@ plugins:
 
 - `claude`：`/v1/messages`、`/v1/messages/count_tokens`
 - `openai`：`/v1/chat/completions`、`/v1/completions`
+- `openai-decisions`：`/v1/decisions`（非流式 JSON）
 - `openai-response`：`/v1/responses`、`/v1/responses/compact`、`/backend-api/codex/responses`（客户端支持 WebSocket `/v1/responses`，向上游转发走 HTTP）
 - `gemini`：`/v1beta/models/*:generateContent`、`:streamGenerateContent`、`:countTokens`
 - `interactions`：`/v1beta/interactions`（`model` 与 `agent` 请求）

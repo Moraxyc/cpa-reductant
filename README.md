@@ -14,7 +14,7 @@ Client ◀── CLIProxyAPI + cpa-reductant (Restore, JSON & SSE) ◀── Ups
 - Replaces matched values with deterministic HMAC placeholders (or optional shape-preserving fakes) on requests, and restores them on responses.
 - Combines built-in secret and structured PII rules (`home`, `userhost`, `ip`, and `bucket` are off by default to avoid matching local paths and addresses), custom wordlists/prefix/regex rules, and an optional PII model (`astrlink-guard` locally or an HTTP/Presidio NER service).
 - Supports per-model/per-protocol policy overrides, optional per-`CallerScope` restoration isolation, async webhook alerts, Prometheus `/metrics`, and a management UI with preview and temporary in-memory debug capture.
-- Works across `claude`, `openai`, `openai-response` (including WebSocket client input), `gemini`, `interactions`, `openai-image`, `openai-speech`, `openai-video`, `codex`, and `antigravity`.
+- Works across `claude`, `openai`, `openai-decisions`, `openai-response` (including WebSocket client input), `gemini`, `interactions`, `openai-image`, `openai-speech`, `openai-video`, `codex`, and `antigravity`.
 
 ## Installation
 

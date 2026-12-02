@@ -14,7 +14,7 @@
 - 请求出站时将命中内容替换为确定性 HMAC 占位符（或保形伪造值），响应返回时按占位符还原。
 - 内建密钥与常见个人隐私规则（`home`、`userhost`、`ip`、`bucket` 默认关闭，减少对本地路径和网络地址的误判），支持自定义词表、前缀/正则规则，以及可选的 PII 模型（本地 `astrlink-guard` 或远程 HTTP / Presidio NER）。
 - 支持按模型/协议分级策略、基于 `CallerScope` 的租户还原隔离、异步 Webhook 告警、Prometheus `/metrics`，以及自带预览与临时抓包的管理面板。
-- 覆盖 `claude`、`openai`、`openai-response`（含 WebSocket 客户端接入）、`gemini`、`interactions`、`openai-image` / `openai-speech` / `openai-video`、`codex` 与 `antigravity`。
+- 覆盖 `claude`、`openai`、`openai-decisions`、`openai-response`（含 WebSocket 客户端接入）、`gemini`、`interactions`、`openai-image` / `openai-speech` / `openai-video`、`codex` 与 `antigravity`。
 
 ## 安装与启用
 

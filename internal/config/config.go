@@ -19,16 +19,17 @@ const (
 	PluginID = "cpa-reductant"
 
 	// Protocol identifiers matching CLIProxyAPI/sdk/translator & internal/constant.
-	ProtocolClaude         = "claude"
-	ProtocolOpenAI         = "openai"
-	ProtocolOpenAIResponse = "openai-response"
-	ProtocolGemini         = "gemini"
-	ProtocolInteractions   = "interactions"
-	ProtocolCodex          = "codex"
-	ProtocolAntigravity    = "antigravity"
-	ProtocolOpenAIImage    = "openai-image"
-	ProtocolOpenAISpeech   = "openai-speech"
-	ProtocolOpenAIVideo    = "openai-video"
+	ProtocolClaude          = "claude"
+	ProtocolOpenAI          = "openai"
+	ProtocolOpenAIDecisions = "openai-decisions"
+	ProtocolOpenAIResponse  = "openai-response"
+	ProtocolGemini          = "gemini"
+	ProtocolInteractions    = "interactions"
+	ProtocolCodex           = "codex"
+	ProtocolAntigravity     = "antigravity"
+	ProtocolOpenAIImage     = "openai-image"
+	ProtocolOpenAISpeech    = "openai-speech"
+	ProtocolOpenAIVideo     = "openai-video"
 
 	DefaultProtocol = ProtocolClaude
 
@@ -51,6 +52,7 @@ var Version = "dev"
 var supportedProtocols = []string{
 	ProtocolClaude,
 	ProtocolOpenAI,
+	ProtocolOpenAIDecisions,
 	ProtocolOpenAIResponse,
 	ProtocolGemini,
 	ProtocolInteractions,
@@ -708,6 +710,8 @@ func NormalizeProtocol(raw string) string {
 		return ProtocolClaude
 	case "chat-completions", "chat_completions", "openai-chat-completions", "openai_chat_completions":
 		return ProtocolOpenAI
+	case "decisions", "openai_decisions":
+		return ProtocolOpenAIDecisions
 	case "responses", "openai-responses", "openai_responses":
 		return ProtocolOpenAIResponse
 	default:

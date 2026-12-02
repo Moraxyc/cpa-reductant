@@ -621,6 +621,9 @@ func shouldSkipRoute(protocol string, stream bool, body []byte, metadata map[str
 	if protocol == config.ProtocolGemini && !stream {
 		return true
 	}
+	if protocol == config.ProtocolOpenAIDecisions {
+		return true
+	}
 	return false
 }
 
