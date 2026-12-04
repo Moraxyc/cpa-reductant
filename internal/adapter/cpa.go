@@ -241,16 +241,17 @@ func (p *Plugin) Dispatch(method string, input []byte) (any, error) {
 			"schema_version": pluginabi.SchemaVersion,
 			"metadata":       config.Metadata(),
 			"capabilities": map[string]any{
-				"model_router":                true,
-				"executor":                    true,
-				"executor_model_scope":        "static",
-				"executor_input_formats":      protocols,
-				"executor_output_formats":     protocols,
-				"request_interceptor":         true,
-				"request_lifecycle_plugin":    true,
-				"response_interceptor":        true,
-				"response_stream_interceptor": true,
-				"management_api":              true,
+				"model_router":                        true,
+				"executor":                            true,
+				"executor_model_scope":                "static",
+				"executor_input_formats":              protocols,
+				"executor_output_formats":             protocols,
+				"request_interceptor":                 true,
+				"request_interceptor_omit_body_after": true,
+				"request_lifecycle_plugin":            true,
+				"response_interceptor":                true,
+				"response_stream_interceptor":         true,
+				"management_api":                      true,
 			},
 		}, nil
 	case pluginabi.MethodPluginQuiesce:
@@ -702,7 +703,10 @@ func (p *Plugin) handleRequestInterceptBefore(req requestInterceptRequest) plugi
 	if model == "" {
 		model = requestedModel
 	}
-	callerScope, _ := req.Metadata[pluginapi.CallerScopeMetadataKey].(string)
+	callerScope := strings.TrimSpace(req.CallerScope)
+	if callerScope == "" {
+		callerScope, _ = req.Metadata[pluginapi.CallerScopeMetadataKey].(string)
+	}
 	captureID := p.engine.BeginCapture()
 	modelEnabled := p.engine.Config().ResolvePolicy(protocol, model).Model.Enabled
 	ctx, cancel := p.withHostContext(req.HostCallbackID, modelEnabled)

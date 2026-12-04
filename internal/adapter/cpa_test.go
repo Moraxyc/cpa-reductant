@@ -317,7 +317,7 @@ func TestModelRouteSupportedAndSkippedCases(t *testing.T) {
 		t.Fatalf("unexpected formats: in=%v out=%v", inputs, outputs)
 	}
 
-	for _, capKey := range []string{"request_interceptor", "request_lifecycle_plugin", "response_interceptor", "response_stream_interceptor"} {
+	for _, capKey := range []string{"request_interceptor", "request_interceptor_omit_body_after", "request_lifecycle_plugin", "response_interceptor", "response_stream_interceptor"} {
 		if caps[capKey] != true {
 			t.Fatalf("expected capability %s=true, got %#v", capKey, caps[capKey])
 		}
@@ -1652,6 +1652,52 @@ func TestInterceptorFallbackCountTokensGeminiAndNoOps(t *testing.T) {
 	unavailResp := unavailRaw.(pluginapi.RequestInterceptResponse)
 	if !unavailResp.Terminate || unavailResp.StatusCode != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 terminate response, got %+v", unavailResp)
+	}
+
+	// 7. Native top-level CallerScope field isolates placeholder restoration even when Metadata omits caller_scope.
+	if _, err := p.Dispatch(pluginabi.MethodPluginReconfigure, mustJSON(t, map[string]any{
+		"config_yaml": []byte("models: [gemini-2.5-flash]\nwords: [" + term + "]\nscope_isolation: true\n"),
+	})); err != nil {
+		t.Fatalf("reconfigure scope_isolation: %v", err)
+	}
+	beforeScoped, err := p.Dispatch(pluginabi.MethodRequestInterceptBefore, mustJSON(t, requestInterceptRequest{
+		RequestInterceptRequest: pluginapi.RequestInterceptRequest{
+			RequestID:      "req-native-caller-scope",
+			SourceFormat:   config.ProtocolGemini,
+			Model:          "gemini-2.5-flash",
+			RequestedModel: "gemini-2.5-flash",
+			Stream:         false,
+			CallerScope:    "tenant-native",
+			Body:           mustJSON(t, map[string]any{"contents": []any{map[string]any{"role": "user", "parts": []any{map[string]any{"text": term}}}}}),
+		},
+	}))
+	if err != nil {
+		t.Fatalf("native caller scope intercept before: %v", err)
+	}
+	var scopedMap map[string]any
+	if err := json.Unmarshal(beforeScoped.(pluginapi.RequestInterceptResponse).Body, &scopedMap); err != nil {
+		t.Fatalf("decode masked scoped gemini: %v", err)
+	}
+	scopedPlaceholder := scopedMap["contents"].([]any)[0].(map[string]any)["parts"].([]any)[0].(map[string]any)["text"].(string)
+	if sess := p.getSession("req-native-caller-scope"); sess == nil || sess.callerScope != "tenant-native" {
+		t.Fatalf("expected session callerScope=tenant-native, got %+v", sess)
+	}
+	afterScoped, err := p.Dispatch(pluginabi.MethodResponseInterceptAfter, mustJSON(t, responseInterceptRequest{
+		ResponseInterceptRequest: pluginapi.ResponseInterceptRequest{
+			Kind:            pluginapi.ResponseInterceptKindExecution,
+			RequestID:       "req-native-caller-scope",
+			SourceFormat:    config.ProtocolGemini,
+			Model:           "gemini-2.5-flash",
+			RequestedModel:  "gemini-2.5-flash",
+			ResponseHeaders: http.Header{"Content-Type": {"application/json"}},
+			Body:            mustJSON(t, map[string]any{"candidates": []any{map[string]any{"content": map[string]any{"parts": []any{map[string]any{"text": scopedPlaceholder}}}}}}),
+		},
+	}))
+	if err != nil {
+		t.Fatalf("native caller scope intercept after: %v", err)
+	}
+	if !strings.Contains(string(afterScoped.(pluginapi.ResponseInterceptResponse).Body), term) {
+		t.Fatalf("expected native caller scope response restored with %q, got %s", term, afterScoped.(pluginapi.ResponseInterceptResponse).Body)
 	}
 }
 

@@ -4,7 +4,7 @@
   inputs = {
     treefmt-nix.url = "github:numtide/treefmt-nix";
     cliproxyapi = {
-      url = "github:router-for-me/CLIProxyAPI/v8.1.14";
+      url = "github:router-for-me/CLIProxyAPI/v8.1.15";
       flake = false;
     };
   };
