@@ -36,6 +36,9 @@ const (
 // requestPathMetadataKey matches CLIProxyAPI/sdk/cliproxy/executor.RequestPathMetadataKey.
 const requestPathMetadataKey = "request_path"
 
+// statusClientClosedRequest matches CPA's 499 status for canceled requests.
+const statusClientClosedRequest = 499
+
 type HostCaller interface {
 	Call(method string, request, reply any) error
 }
@@ -183,17 +186,39 @@ func (p *Plugin) withHostContext(callbackID string, modelEnabled bool) (context.
 	if !modelEnabled || p == nil || p.host == nil || strings.TrimSpace(callbackID) == "" || p.hostSchemaVersion.Load() < pluginabi.SchemaVersionSchedulerPickCancel {
 		return base, func() {}
 	}
-	ctx, cancel := context.WithCancel(base)
+	ctx, cancel := context.WithCancelCause(base)
 	go func() {
 		var resp pluginapi.HostContextWaitResponse
 		err := p.host.Call(pluginabi.MethodHostContextWait, pluginapi.HostContextWaitRequest{
 			HostCallbackID: callbackID,
 		}, &resp)
 		if err == nil && resp.Done {
-			cancel()
+			if isHostDeadlineExceeded(resp) {
+				cancel(context.DeadlineExceeded)
+				return
+			}
+			cancel(context.Canceled)
 		}
 	}()
-	return ctx, cancel
+	return ctx, func() { cancel(nil) }
+}
+
+func isHostDeadlineExceeded(resp pluginapi.HostContextWaitResponse) bool {
+	return strings.EqualFold(strings.TrimSpace(resp.Reason), "deadline_exceeded") ||
+		strings.Contains(strings.ToLower(resp.Error), "deadline exceeded")
+}
+
+func classifyContextOrModelError(ctx context.Context, err error) (status int, code string, ok bool) {
+	if errors.Is(err, context.DeadlineExceeded) || (errors.Is(err, context.Canceled) && ctx != nil && errors.Is(context.Cause(ctx), context.DeadlineExceeded)) {
+		return http.StatusGatewayTimeout, pluginabi.ErrorCodeRequestScoped, true
+	}
+	if errors.Is(err, context.Canceled) {
+		return statusClientClosedRequest, pluginabi.ErrorCodeConnectionLifecycle, true
+	}
+	if errors.Is(err, engine.ErrModelUnavailable) {
+		return http.StatusServiceUnavailable, pluginabi.ErrorCodeRequestScoped, true
+	}
+	return 0, "", false
 }
 
 func (p *Plugin) Shutdown() {
@@ -485,8 +510,8 @@ func (p *Plugin) handleManagement(req managementRequest) pluginapi.ManagementRes
 			if errors.Is(err, engine.ErrInvalidPreviewRequest) {
 				return jsonManagementResponse(http.StatusBadRequest, map[string]string{"error": err.Error()})
 			}
-			if errors.Is(err, engine.ErrModelUnavailable) || errors.Is(err, context.Canceled) {
-				return jsonManagementResponse(http.StatusServiceUnavailable, map[string]string{"error": err.Error()})
+			if status, _, ok := classifyContextOrModelError(ctx, err); ok {
+				return jsonManagementResponse(status, map[string]string{"error": err.Error()})
 			}
 			return jsonManagementResponse(http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		}
@@ -724,8 +749,8 @@ func (p *Plugin) handleRequestInterceptBefore(req requestInterceptRequest) plugi
 		if errors.Is(err, engine.ErrBlocked) {
 			return jsonTerminationResponse(http.StatusBadRequest, "invalid_request_error", "redaction_blocked", err.Error())
 		}
-		if errors.Is(err, engine.ErrModelUnavailable) || errors.Is(err, context.Canceled) {
-			return jsonTerminationResponse(http.StatusServiceUnavailable, "api_error", pluginabi.ErrorCodeRequestScoped, err.Error())
+		if status, code, ok := classifyContextOrModelError(ctx, err); ok {
+			return jsonTerminationResponse(status, "api_error", code, err.Error())
 		}
 		return jsonTerminationResponse(http.StatusInternalServerError, "api_error", "redaction_error", err.Error())
 	}
@@ -955,8 +980,8 @@ func (p *Plugin) prepareModelRequest(request executorRequest, stream bool) (mode
 		if errors.Is(err, engine.ErrBlocked) {
 			return modelRequest{}, pluginabi.NewError("redaction_blocked", err.Error(), http.StatusBadRequest)
 		}
-		if errors.Is(err, engine.ErrModelUnavailable) || errors.Is(err, context.Canceled) {
-			return modelRequest{}, pluginabi.NewError(pluginabi.ErrorCodeRequestScoped, err.Error(), http.StatusServiceUnavailable)
+		if status, code, ok := classifyContextOrModelError(ctx, err); ok {
+			return modelRequest{}, pluginabi.NewError(code, err.Error(), status)
 		}
 		return modelRequest{}, err
 	}
@@ -1046,6 +1071,9 @@ func (p *Plugin) restoreStream(upstreamID, outputID, exitProtocol, model, callba
 		}
 	}()
 
+	terminalEmitted := false
+	var terminalBuf []byte
+
 	for {
 		var chunk pluginapi.HostModelStreamReadResponse
 		if err := p.host.Call(
@@ -1053,11 +1081,17 @@ func (p *Plugin) restoreStream(upstreamID, outputID, exitProtocol, model, callba
 			pluginapi.HostModelStreamReadRequest{StreamID: stream.StreamID},
 			&chunk,
 		); err != nil {
-			streamErr = err
-			return err
+			if terminalEmitted && isPostTerminalStreamCloseErr(err) {
+				return nil
+			}
+			streamErr = classifyStreamError(err)
+			return streamErr
 		}
 		if chunk.Error != "" {
-			streamErr = fmt.Errorf("upstream stream: %s", chunk.Error)
+			if terminalEmitted && isPostTerminalStreamCloseMsg(chunk.Error) {
+				return nil
+			}
+			streamErr = classifyStreamErrorMsg(chunk.Error)
 			return streamErr
 		}
 		if len(chunk.Payload) != 0 {
@@ -1076,18 +1110,26 @@ func (p *Plugin) restoreStream(upstreamID, outputID, exitProtocol, model, callba
 		}
 		if buffer.Len() > 0 {
 			outBytes := buffer.Bytes()
-			bytesOut += len(outBytes)
-			if restoredCap != nil {
-				restoredCap.Write(outBytes)
-				captureDirty = true
-			}
+			chunkIsTerminal := !terminalEmitted && observePluginTerminalChunk(outBytes, &terminalBuf)
 			if err := p.host.Call(
 				pluginabi.MethodHostStreamEmit,
 				streamUpdate{StreamID: outputID, Payload: outBytes},
 				nil,
 			); err != nil {
-				streamErr = err
-				return err
+				if terminalEmitted && isPostTerminalStreamCloseErr(err) {
+					return nil
+				}
+				streamErr = classifyStreamError(err)
+				return streamErr
+			}
+			bytesOut += len(outBytes)
+			if restoredCap != nil {
+				restoredCap.Write(outBytes)
+				captureDirty = true
+			}
+			if chunkIsTerminal {
+				terminalEmitted = true
+				terminalBuf = nil
 			}
 			buffer.Reset()
 		}
@@ -1113,6 +1155,158 @@ func (p *Plugin) restoreStream(upstreamID, outputID, exitProtocol, model, callba
 			captureDirty = false
 		}
 	}
+}
+
+const maxTerminalLineBuf = 64 << 10
+
+// observePluginTerminalChunk tracks completion frames that allow CPA v8.1.15+
+// handlers to cancel the plugin stream early once delivered downstream.
+// Bare finish_reason chunks are intentionally excluded so trailing usage chunks
+// before data: [DONE] are not masked as post-terminal closes.
+func observePluginTerminalChunk(payload []byte, lineBuf *[]byte) bool {
+	if len(payload) == 0 {
+		return false
+	}
+	if lineBuf == nil || (len(*lineBuf) == 0 && payload[len(payload)-1] == '\n') {
+		return isPluginTerminalChunk(payload)
+	}
+	*lineBuf = append(*lineBuf, payload...)
+	for {
+		idx := bytes.IndexByte(*lineBuf, '\n')
+		if idx < 0 {
+			break
+		}
+		line := (*lineBuf)[:idx+1]
+		*lineBuf = (*lineBuf)[idx+1:]
+		if isPluginTerminalChunk(line) {
+			return true
+		}
+	}
+	if len(*lineBuf) > 0 {
+		trimmed := bytes.TrimSpace(*lineBuf)
+		if bytes.Equal(trimmed, []byte("data: [DONE]")) || bytes.Equal(trimmed, []byte("[DONE]")) {
+			*lineBuf = nil
+			return true
+		}
+		if rawJSON := extractSSEJSONLine(trimmed); len(rawJSON) > 0 && json.Valid(rawJSON) {
+			matched := isTerminalEventJSON(rawJSON)
+			*lineBuf = nil
+			return matched
+		}
+		if len(*lineBuf) > maxTerminalLineBuf {
+			*lineBuf = nil
+		}
+	}
+	return false
+}
+
+func isPluginTerminalChunk(chunk []byte) bool {
+	remaining := chunk
+	for len(remaining) > 0 {
+		var line []byte
+		if idx := bytes.IndexByte(remaining, '\n'); idx >= 0 {
+			line = remaining[:idx]
+			remaining = remaining[idx+1:]
+		} else {
+			line = remaining
+			remaining = nil
+		}
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
+			continue
+		}
+		if bytes.Equal(trimmed, []byte("data: [DONE]")) || bytes.Equal(trimmed, []byte("[DONE]")) {
+			return true
+		}
+		if rawJSON := extractSSEJSONLine(trimmed); len(rawJSON) > 0 && isTerminalEventJSON(rawJSON) {
+			return true
+		}
+	}
+	return false
+}
+
+func extractSSEJSONLine(trimmed []byte) []byte {
+	if bytes.HasPrefix(trimmed, []byte("data:")) {
+		trimmed = bytes.TrimSpace(trimmed[len("data:"):])
+	}
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return nil
+	}
+	return trimmed
+}
+
+func isTerminalEventJSON(rawJSON []byte) bool {
+	if !bytes.Contains(rawJSON, []byte("response.completed")) &&
+		!bytes.Contains(rawJSON, []byte("response.done")) &&
+		!bytes.Contains(rawJSON, []byte("response.incomplete")) &&
+		!bytes.Contains(rawJSON, []byte("message_stop")) &&
+		!bytes.Contains(rawJSON, []byte("interaction.complet")) &&
+		!bytes.Contains(rawJSON, []byte("interaction.done")) {
+		return false
+	}
+	var ev struct {
+		Type      string `json:"type"`
+		EventType string `json:"event_type"`
+	}
+	if err := json.Unmarshal(rawJSON, &ev); err != nil {
+		return false
+	}
+	switch ev.Type {
+	case "response.completed", "response.done", "response.incomplete", "message_stop",
+		"interaction.complete", "interaction.completed", "interaction.done":
+		return true
+	}
+	switch ev.EventType {
+	case "interaction.complete", "interaction.completed", "interaction.done":
+		return true
+	}
+	return false
+}
+
+func isPostTerminalStreamCloseErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) {
+		return true
+	}
+	return isPostTerminalStreamCloseMsg(err.Error())
+}
+
+func isPostTerminalStreamCloseMsg(msg string) bool {
+	lower := strings.ToLower(strings.TrimSpace(msg))
+	return strings.Contains(lower, "context canceled") ||
+		strings.Contains(lower, "is not open") ||
+		strings.Contains(lower, "callback instance is closed")
+}
+
+func classifyStreamError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var abiErr *pluginabi.Error
+	if errors.As(err, &abiErr) && abiErr != nil {
+		return err
+	}
+	lower := strings.ToLower(err.Error())
+	if errors.Is(err, context.DeadlineExceeded) || strings.Contains(lower, "deadline exceeded") {
+		return pluginabi.NewError(pluginabi.ErrorCodeRequestScoped, err.Error(), http.StatusGatewayTimeout)
+	}
+	if errors.Is(err, context.Canceled) || strings.Contains(lower, "context canceled") {
+		return pluginabi.NewError(pluginabi.ErrorCodeConnectionLifecycle, err.Error(), statusClientClosedRequest)
+	}
+	return err
+}
+
+func classifyStreamErrorMsg(msg string) error {
+	lower := strings.ToLower(msg)
+	if strings.Contains(lower, "deadline exceeded") {
+		return pluginabi.NewError(pluginabi.ErrorCodeRequestScoped, fmt.Sprintf("upstream stream: %s", msg), http.StatusGatewayTimeout)
+	}
+	if strings.Contains(lower, "context canceled") {
+		return pluginabi.NewError(pluginabi.ErrorCodeConnectionLifecycle, fmt.Sprintf("upstream stream: %s", msg), statusClientClosedRequest)
+	}
+	return fmt.Errorf("upstream stream: %s", msg)
 }
 
 type streamPayloadNormalizer struct {

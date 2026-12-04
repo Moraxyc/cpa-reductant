@@ -4,6 +4,10 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -278,6 +282,7 @@ func (m *mockProvider) handleResponses(w http.ResponseWriter, body map[string]an
 				"delta":         text[mid:],
 			}),
 			sseEvent("response.completed", map[string]any{"response": respObj}),
+			"data: [DONE]\n\n",
 		}
 		writeFrames(w, flusher, frames)
 		return
@@ -339,6 +344,162 @@ func sseEvent(name string, fields map[string]any) string {
 	}
 	b, _ := json.Marshal(payload)
 	return fmt.Sprintf("event: %s\ndata: %s\n\n", name, b)
+}
+
+func doResponsesWebSocketTurn(t *testing.T, baseURL string, reqBody map[string]any) (string, bool) {
+	t.Helper()
+	addr := strings.TrimPrefix(baseURL, "http://")
+	conn, err := net.DialTimeout("tcp", addr, 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial ws %s: %v", addr, err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(10 * time.Second))
+
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		t.Fatalf("ws nonce: %v", err)
+	}
+	secKey := base64.StdEncoding.EncodeToString(nonce[:])
+	handshake := fmt.Sprintf(
+		"GET /v1/responses HTTP/1.1\r\nHost: %s\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer test-frontend-key\r\n\r\n",
+		addr, secKey,
+	)
+	if _, err := io.WriteString(conn, handshake); err != nil {
+		t.Fatalf("write ws handshake: %v", err)
+	}
+	br := bufio.NewReader(conn)
+	statusLine, err := br.ReadString('\n')
+	if err != nil || !strings.Contains(statusLine, "101") {
+		t.Fatalf("ws handshake status=%q err=%v", statusLine, err)
+	}
+	sum := sha1.Sum([]byte(secKey + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+	wantAccept := base64.StdEncoding.EncodeToString(sum[:])
+	gotAccept := ""
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read ws handshake header: %v", err)
+		}
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			break
+		}
+		if k, v, ok := strings.Cut(trimmed, ":"); ok && strings.EqualFold(strings.TrimSpace(k), "Sec-WebSocket-Accept") {
+			gotAccept = strings.TrimSpace(v)
+		}
+	}
+	if gotAccept != wantAccept {
+		t.Fatalf("ws accept=%q want %q", gotAccept, wantAccept)
+	}
+
+	writeClientFrame := func(opcode byte, payload []byte) {
+		var hdr []byte
+		hdr = append(hdr, 0x80|opcode)
+		n := len(payload)
+		switch {
+		case n < 126:
+			hdr = append(hdr, 0x80|byte(n))
+		case n <= 0xffff:
+			hdr = append(hdr, 0x80|126, byte(n>>8), byte(n))
+		default:
+			var b [8]byte
+			binary.BigEndian.PutUint64(b[:], uint64(n))
+			hdr = append(hdr, 0x80|127)
+			hdr = append(hdr, b[:]...)
+		}
+		var mask [4]byte
+		_, _ = rand.Read(mask[:])
+		hdr = append(hdr, mask[:]...)
+		masked := make([]byte, len(payload))
+		for i := range payload {
+			masked[i] = payload[i] ^ mask[i%4]
+		}
+		if _, err := conn.Write(append(hdr, masked...)); err != nil {
+			t.Fatalf("write ws frame opcode=%d: %v", opcode, err)
+		}
+	}
+
+	writeClientFrame(1, mustMarshal(reqBody))
+
+	var deltas strings.Builder
+	sawCompleted := false
+	var msgBuf bytes.Buffer
+	for !sawCompleted {
+		var head [2]byte
+		if _, err := io.ReadFull(br, head[:]); err != nil {
+			t.Fatalf("read ws frame head: %v", err)
+		}
+		fin := head[0]&0x80 != 0
+		opcode := head[0] & 0x0f
+		masked := head[1]&0x80 != 0
+		length := uint64(head[1] & 0x7f)
+		switch length {
+		case 126:
+			var b [2]byte
+			if _, err := io.ReadFull(br, b[:]); err != nil {
+				t.Fatalf("read ws len16: %v", err)
+			}
+			length = uint64(binary.BigEndian.Uint16(b[:]))
+		case 127:
+			var b [8]byte
+			if _, err := io.ReadFull(br, b[:]); err != nil {
+				t.Fatalf("read ws len64: %v", err)
+			}
+			length = binary.BigEndian.Uint64(b[:])
+		}
+		var mask [4]byte
+		if masked {
+			if _, err := io.ReadFull(br, mask[:]); err != nil {
+				t.Fatalf("read ws mask: %v", err)
+			}
+		}
+		payload := make([]byte, length)
+		if _, err := io.ReadFull(br, payload); err != nil {
+			t.Fatalf("read ws payload: %v", err)
+		}
+		if masked {
+			for i := range payload {
+				payload[i] ^= mask[i%4]
+			}
+		}
+		switch opcode {
+		case 8:
+			t.Fatalf("unexpected ws close before response.completed")
+		case 9:
+			writeClientFrame(10, payload)
+			continue
+		case 10:
+			continue
+		}
+		msgBuf.Write(payload)
+		if !fin {
+			continue
+		}
+		rawEvent := msgBuf.String()
+		var frame struct {
+			Type  string `json:"type"`
+			Delta string `json:"delta"`
+		}
+		if err := json.Unmarshal(msgBuf.Bytes(), &frame); err != nil {
+			t.Fatalf("decode ws event %q: %v", rawEvent, err)
+		}
+		msgBuf.Reset()
+		if frame.Type == "error" || frame.Type == "response.failed" {
+			t.Fatalf("unexpected ws error event: %s", rawEvent)
+		}
+		if frame.Type == "response.output_text.delta" {
+			deltas.WriteString(frame.Delta)
+		}
+		if frame.Type == "response.completed" {
+			sawCompleted = true
+		}
+	}
+
+	// Immediately send normal close 1000 after response.completed to exercise CPA v8.1.15 early cancel.
+	closePayload := append([]byte{0x03, 0xe8}, []byte("done")...)
+	writeClientFrame(8, closePayload)
+	return deltas.String(), sawCompleted
 }
 
 func freePort(t *testing.T) int {
@@ -783,6 +944,19 @@ func TestSmokeCPA(t *testing.T) {
 	reqCount++
 	expectLastUpstreamMasked(t, upstream, reqCount, "/responses")
 
+	// 3b. OpenAI Responses WebSocket /v1/responses with immediate close 1000 after response.completed
+	wsText, wsCompleted := doResponsesWebSocketTurn(t, baseURL, map[string]any{
+		"type":  "response.create",
+		"model": smokeCodexModel,
+		"input": []map[string]any{{"role": "user", "content": smokeTerm}},
+	})
+	if wsText != smokeTerm || !wsCompleted {
+		stop()
+		t.Fatalf("Responses WS restored=%q completed=%t", wsText, wsCompleted)
+	}
+	reqCount++
+	expectLastUpstreamMasked(t, upstream, reqCount, "/responses")
+
 	status, body = doJSONPost(t, baseURL+"/v1/responses/compact", nil, map[string]any{
 		"model": smokeCodexModel,
 		"input": smokeTerm,
@@ -1038,6 +1212,15 @@ func TestSmokeCPA(t *testing.T) {
 	if mgmtResp.StatusCode != http.StatusOK || !strings.Contains(string(mgmtBody), `"requests_total"`) || !strings.Contains(string(mgmtBody), `"recent_events"`) {
 		stop()
 		t.Fatalf("management status=%d body=%s", mgmtResp.StatusCode, mgmtBody)
+	}
+	var statusPayload struct {
+		Stats struct {
+			StreamsFailed int64 `json:"streams_failed"`
+		} `json:"stats"`
+	}
+	if err := json.Unmarshal(mgmtBody, &statusPayload); err != nil || statusPayload.Stats.StreamsFailed != 0 {
+		stop()
+		t.Fatalf("expected streams_failed=0 after SSE+WS early-cancel streams, err=%v body=%s", err, mgmtBody)
 	}
 	uiReq, _ := http.NewRequest(http.MethodGet, baseURL+"/v0/management/cpa-reductant/ui", nil)
 	uiReq.Header.Set("Authorization", "Bearer test-management-key")

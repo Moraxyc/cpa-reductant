@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -1932,19 +1933,14 @@ func TestHostContextCancellationPropagation(t *testing.T) {
 
 	var waitCalls sync.Mutex
 	var waitCount int
-	releaseWait := make(chan struct{}, 4)
+	releaseWait := make(chan pluginapi.HostContextWaitResponse, 4)
 	host := newFakeHost(func(method string, payload []byte, reply any) error {
 		switch method {
 		case pluginabi.MethodHostContextWait:
 			waitCalls.Lock()
 			waitCount++
 			waitCalls.Unlock()
-			<-releaseWait
-			*reply.(*pluginapi.HostContextWaitResponse) = pluginapi.HostContextWaitResponse{
-				Done:   true,
-				Reason: "canceled",
-				Error:  context.Canceled.Error(),
-			}
+			*reply.(*pluginapi.HostContextWaitResponse) = <-releaseWait
 			return nil
 		default:
 			t.Errorf("unexpected host call %s", method)
@@ -1994,7 +1990,18 @@ func TestHostContextCancellationPropagation(t *testing.T) {
 		t.Fatalf("reconfigure v11: %v", err)
 	}
 
-	// 1. Executor path returns 503 request-scoped error on host cancellation.
+	canceledWait := pluginapi.HostContextWaitResponse{
+		Done:   true,
+		Reason: "canceled",
+		Error:  context.Canceled.Error(),
+	}
+	deadlineWait := pluginapi.HostContextWaitResponse{
+		Done:   true,
+		Reason: "deadline_exceeded",
+		Error:  context.DeadlineExceeded.Error(),
+	}
+
+	// 1. Executor path returns 499 connection_lifecycle error on host cancellation.
 	execErrCh := make(chan error, 1)
 	go func() {
 		_, err := p.Dispatch(pluginabi.MethodExecutorExecute, mustJSON(t, executorRequest{
@@ -2007,18 +2014,18 @@ func TestHostContextCancellationPropagation(t *testing.T) {
 		execErrCh <- err
 	}()
 	<-nerStarted
-	releaseWait <- struct{}{}
+	releaseWait <- canceledWait
 	select {
 	case err := <-execErrCh:
 		abiErr, ok := err.(*pluginabi.Error)
-		if !ok || abiErr.StatusCode() != http.StatusServiceUnavailable || abiErr.Code != pluginabi.ErrorCodeRequestScoped {
-			t.Fatalf("expected 503 request_scoped error on executor cancel, got %#v", err)
+		if !ok || abiErr.StatusCode() != statusClientClosedRequest || abiErr.Code != pluginabi.ErrorCodeConnectionLifecycle {
+			t.Fatalf("expected 499 connection_lifecycle error on executor cancel, got %#v", err)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for executor cancellation")
 	}
 
-	// 2. Interceptor path terminates with 503 on host cancellation.
+	// 2. Interceptor path terminates with 499 connection_lifecycle on host cancellation.
 	interceptCh := make(chan pluginapi.RequestInterceptResponse, 1)
 	go func() {
 		resp, _ := p.Dispatch(pluginabi.MethodRequestInterceptBefore, mustJSON(t, requestInterceptRequest{
@@ -2035,17 +2042,17 @@ func TestHostContextCancellationPropagation(t *testing.T) {
 		interceptCh <- resp.(pluginapi.RequestInterceptResponse)
 	}()
 	<-nerStarted
-	releaseWait <- struct{}{}
+	releaseWait <- canceledWait
 	select {
 	case resp := <-interceptCh:
-		if !resp.Terminate || resp.StatusCode != http.StatusServiceUnavailable {
-			t.Fatalf("expected 503 terminate on intercept cancel, got %+v", resp)
+		if !resp.Terminate || resp.StatusCode != statusClientClosedRequest || !strings.Contains(string(resp.ResponseBody), pluginabi.ErrorCodeConnectionLifecycle) {
+			t.Fatalf("expected 499 connection_lifecycle terminate on intercept cancel, got %+v", resp)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for intercept cancellation")
 	}
 
-	// 3. Management preview path returns 503 on host cancellation.
+	// 3. Management preview path returns 499 on host cancellation.
 	previewCh := make(chan pluginapi.ManagementResponse, 1)
 	go func() {
 		resp, _ := p.Dispatch(pluginabi.MethodManagementHandle, mustJSON(t, managementRequest{
@@ -2059,20 +2066,358 @@ func TestHostContextCancellationPropagation(t *testing.T) {
 		previewCh <- resp.(pluginapi.ManagementResponse)
 	}()
 	<-nerStarted
-	releaseWait <- struct{}{}
+	releaseWait <- canceledWait
 	select {
 	case resp := <-previewCh:
-		if resp.StatusCode != http.StatusServiceUnavailable {
-			t.Fatalf("expected 503 on preview cancel, got %+v", resp)
+		if resp.StatusCode != statusClientClosedRequest {
+			t.Fatalf("expected 499 on preview cancel, got %+v", resp)
 		}
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for preview cancellation")
 	}
 
+	// 4. Executor path returns 504 request_scoped error on host deadline_exceeded.
+	deadlineErrCh := make(chan error, 1)
+	go func() {
+		_, err := p.Dispatch(pluginabi.MethodExecutorExecute, mustJSON(t, executorRequest{
+			ExecutorRequest: pluginapi.ExecutorRequest{
+				Model:           "claude-sonnet-test",
+				OriginalRequest: []byte(`{"model":"claude-sonnet-test","messages":[{"role":"user","content":"deadline executor"}]}`),
+			},
+			HostCallbackID: "cb-deadline",
+		}))
+		deadlineErrCh <- err
+	}()
+	<-nerStarted
+	releaseWait <- deadlineWait
+	select {
+	case err := <-deadlineErrCh:
+		abiErr, ok := err.(*pluginabi.Error)
+		if !ok || abiErr.StatusCode() != http.StatusGatewayTimeout || abiErr.Code != pluginabi.ErrorCodeRequestScoped {
+			t.Fatalf("expected 504 request_scoped error on executor deadline, got %#v", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for executor deadline")
+	}
+
 	waitCalls.Lock()
 	gotWaits := waitCount
 	waitCalls.Unlock()
-	if gotWaits != 3 {
-		t.Fatalf("expected 3 host.context.wait calls, got %d", gotWaits)
+	if gotWaits != 4 {
+		t.Fatalf("expected 4 host.context.wait calls, got %d", gotWaits)
 	}
+}
+
+func TestObservePluginTerminalChunk(t *testing.T) {
+	cases := []struct {
+		name  string
+		chunk string
+		want  bool
+	}{
+		{name: "done_sse", chunk: "data: [DONE]\n\n", want: true},
+		{name: "done_bare", chunk: "[DONE]", want: true},
+		{name: "responses_completed", chunk: "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\"}}\n\n", want: true},
+		{name: "responses_done", chunk: "{\"type\":\"response.done\"}", want: true},
+		{name: "responses_incomplete", chunk: "data: {\"type\":\"response.incomplete\"}\n", want: true},
+		{name: "claude_message_stop", chunk: "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n", want: true},
+		{name: "interaction_completed", chunk: "data: {\"event_type\":\"interaction.completed\"}\n", want: true},
+		{name: "delta_mentioning_completed", chunk: "data: {\"type\":\"response.output_text.delta\",\"delta\":\"response.completed\"}\n\n", want: false},
+		{name: "openai_finish_reason_not_terminal", chunk: "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n", want: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf []byte
+			if got := observePluginTerminalChunk([]byte(tc.chunk), &buf); got != tc.want {
+				t.Fatalf("observePluginTerminalChunk(%q) = %v, want %v", tc.chunk, got, tc.want)
+			}
+		})
+	}
+
+	var splitBuf []byte
+	if observePluginTerminalChunk([]byte("data: {\"type\":\"response."), &splitBuf) {
+		t.Fatal("partial prefix must not match terminal")
+	}
+	if !observePluginTerminalChunk([]byte("completed\",\"response\":{\"id\":\"r1\"}}\n"), &splitBuf) {
+		t.Fatal("completed split line must match terminal")
+	}
+}
+
+func TestStreamRestorePostTerminalEarlyCancelReconciliation(t *testing.T) {
+	t.Run("emit_closed_after_response_completed_records_success", func(t *testing.T) {
+		term := "SYNTHETIC-EARLY-CANCEL-SECRET"
+		eng := engine.New(&config.Config{Words: []string{term}})
+		eng.ConfigureDebugCapture(true, time.Minute, 16, false)
+
+		var placeholder string
+		var readIdx int
+		var emitCount int
+		closeCh := make(chan streamUpdate, 1)
+		host := newFakeHost(func(method string, payload []byte, reply any) error {
+			switch method {
+			case pluginabi.MethodHostModelExecuteStream:
+				var req modelRequest
+				_ = json.Unmarshal(payload, &req)
+				var bodyMap map[string]any
+				_ = json.Unmarshal(req.Body, &bodyMap)
+				placeholder, _ = bodyMap["input"].(string)
+				*reply.(*pluginapi.HostModelStreamResponse) = pluginapi.HostModelStreamResponse{
+					StatusCode: http.StatusOK,
+					Headers:    http.Header{"Content-Type": {"text/event-stream"}},
+					StreamID:   "up-1",
+				}
+				return nil
+			case pluginabi.MethodHostModelStreamRead:
+				readIdx++
+				switch readIdx {
+				case 1:
+					*reply.(*pluginapi.HostModelStreamReadResponse) = pluginapi.HostModelStreamReadResponse{
+						Payload: []byte("event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\",\"output\":\"" + placeholder + "\"}}\n\n"),
+					}
+				case 2:
+					*reply.(*pluginapi.HostModelStreamReadResponse) = pluginapi.HostModelStreamReadResponse{
+						Payload: []byte("data: [DONE]\n\n"),
+						Done:    true,
+					}
+				}
+				return nil
+			case pluginabi.MethodHostStreamEmit:
+				emitCount++
+				if emitCount == 2 {
+					return errors.New("stream out-1 is not open")
+				}
+				return nil
+			case pluginabi.MethodHostStreamClose:
+				var upd streamUpdate
+				_ = json.Unmarshal(payload, &upd)
+				closeCh <- upd
+				return nil
+			case pluginabi.MethodHostModelStreamClose:
+				return nil
+			default:
+				return nil
+			}
+		})
+
+		p := NewPlugin(eng, host)
+		defer p.Shutdown()
+		if _, err := p.Dispatch(pluginabi.MethodExecutorExecuteStream, mustJSON(t, executorRequest{
+			ExecutorRequest: pluginapi.ExecutorRequest{
+				Model:           "gpt-5-codex-test",
+				SourceFormat:    config.ProtocolOpenAIResponse,
+				Format:          config.ProtocolOpenAIResponse,
+				OriginalRequest: mustJSON(t, map[string]any{"model": "gpt-5-codex-test", "stream": true, "input": term}),
+			},
+			StreamID: "out-1",
+		})); err != nil {
+			t.Fatalf("execute_stream: %v", err)
+		}
+		upd := <-closeCh
+		if upd.Error != "" || upd.ErrorDetail != nil {
+			t.Fatalf("expected clean stream close after post-terminal early cancel, got %+v", upd)
+		}
+		st := eng.Status()
+		if st.Stats.StreamsFailed != 0 || st.Stats.StreamsRestored != 1 {
+			t.Fatalf("expected StreamsFailed=0 StreamsRestored=1, got %+v", st.Stats)
+		}
+		snap := eng.DebugCaptureSnapshot(10, 0, "", "")
+		if len(snap.Entries) != 1 || snap.Entries[0].Status != "done" || snap.Entries[0].Error != "" {
+			t.Fatalf("expected done debug capture without error, got %+v", snap.Entries)
+		}
+	})
+
+	t.Run("read_canceled_after_response_completed_records_success", func(t *testing.T) {
+		eng := engine.New(&config.Config{})
+		var readIdx int
+		closeCh := make(chan streamUpdate, 1)
+		host := newFakeHost(func(method string, payload []byte, reply any) error {
+			switch method {
+			case pluginabi.MethodHostModelExecuteStream:
+				*reply.(*pluginapi.HostModelStreamResponse) = pluginapi.HostModelStreamResponse{
+					StatusCode: http.StatusOK,
+					Headers:    http.Header{"Content-Type": {"text/event-stream"}},
+					StreamID:   "up-2",
+				}
+				return nil
+			case pluginabi.MethodHostModelStreamRead:
+				readIdx++
+				if readIdx == 1 {
+					*reply.(*pluginapi.HostModelStreamReadResponse) = pluginapi.HostModelStreamReadResponse{
+						Payload: []byte("event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n"),
+					}
+					return nil
+				}
+				*reply.(*pluginapi.HostModelStreamReadResponse) = pluginapi.HostModelStreamReadResponse{
+					Error: "context canceled",
+					Done:  true,
+				}
+				return nil
+			case pluginabi.MethodHostStreamEmit, pluginabi.MethodHostModelStreamClose:
+				return nil
+			case pluginabi.MethodHostStreamClose:
+				var upd streamUpdate
+				_ = json.Unmarshal(payload, &upd)
+				closeCh <- upd
+				return nil
+			default:
+				return nil
+			}
+		})
+		p := NewPlugin(eng, host)
+		defer p.Shutdown()
+		if _, err := p.Dispatch(pluginabi.MethodExecutorExecuteStream, mustJSON(t, executorRequest{
+			ExecutorRequest: pluginapi.ExecutorRequest{
+				Model:           "gpt-5-codex-test",
+				SourceFormat:    config.ProtocolOpenAIResponse,
+				Format:          config.ProtocolOpenAIResponse,
+				OriginalRequest: []byte(`{"model":"gpt-5-codex-test","stream":true,"input":"hi"}`),
+			},
+			StreamID: "out-2",
+		})); err != nil {
+			t.Fatalf("execute_stream: %v", err)
+		}
+		upd := <-closeCh
+		if upd.Error != "" || eng.Status().Stats.StreamsFailed != 0 {
+			t.Fatalf("expected clean close on post-terminal read cancel, got upd=%+v failed=%d", upd, eng.Status().Stats.StreamsFailed)
+		}
+	})
+
+	t.Run("pre_terminal_cancel_reports_499_connection_lifecycle", func(t *testing.T) {
+		eng := engine.New(&config.Config{})
+		closeCh := make(chan streamUpdate, 1)
+		host := newFakeHost(func(method string, payload []byte, reply any) error {
+			switch method {
+			case pluginabi.MethodHostModelExecuteStream:
+				*reply.(*pluginapi.HostModelStreamResponse) = pluginapi.HostModelStreamResponse{
+					StatusCode: http.StatusOK,
+					Headers:    http.Header{"Content-Type": {"text/event-stream"}},
+					StreamID:   "up-3",
+				}
+				return nil
+			case pluginabi.MethodHostModelStreamRead:
+				*reply.(*pluginapi.HostModelStreamReadResponse) = pluginapi.HostModelStreamReadResponse{
+					Error: "context canceled",
+					Done:  true,
+				}
+				return nil
+			case pluginabi.MethodHostStreamClose:
+				var upd streamUpdate
+				_ = json.Unmarshal(payload, &upd)
+				closeCh <- upd
+				return nil
+			case pluginabi.MethodHostModelStreamClose:
+				return nil
+			default:
+				return nil
+			}
+		})
+		p := NewPlugin(eng, host)
+		defer p.Shutdown()
+		if _, err := p.Dispatch(pluginabi.MethodExecutorExecuteStream, mustJSON(t, executorRequest{
+			ExecutorRequest: pluginapi.ExecutorRequest{
+				Model:           "gpt-5-codex-test",
+				SourceFormat:    config.ProtocolOpenAIResponse,
+				Format:          config.ProtocolOpenAIResponse,
+				OriginalRequest: []byte(`{"model":"gpt-5-codex-test","stream":true,"input":"hi"}`),
+			},
+			StreamID: "out-3",
+		})); err != nil {
+			t.Fatalf("execute_stream: %v", err)
+		}
+		upd := <-closeCh
+		if upd.ErrorDetail == nil || upd.ErrorDetail.HTTPStatus != statusClientClosedRequest || upd.ErrorDetail.Code != pluginabi.ErrorCodeConnectionLifecycle {
+			t.Fatalf("expected 499 connection_lifecycle detail on pre-terminal cancel, got %+v", upd)
+		}
+		if eng.Status().Stats.StreamsFailed != 1 {
+			t.Fatalf("expected StreamsFailed=1, got %d", eng.Status().Stats.StreamsFailed)
+		}
+	})
+
+	t.Run("openai_finish_reason_without_done_and_post_terminal_upstream_error_still_fail", func(t *testing.T) {
+		for _, tc := range []struct {
+			name         string
+			firstPayload string
+			secondErr    string
+			emitErrOn2   bool
+		}{
+			{
+				name:         "finish_reason_before_usage_not_exempt",
+				firstPayload: "data: {\"choices\":[{\"finish_reason\":\"stop\"}]}\n\n",
+				emitErrOn2:   true,
+			},
+			{
+				name:         "post_terminal_real_upstream_500_not_swallowed",
+				firstPayload: "event: response.completed\ndata: {\"type\":\"response.completed\"}\n\n",
+				secondErr:    "upstream HTTP 500 internal error",
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				eng := engine.New(&config.Config{})
+				var readIdx, emitCount int
+				closeCh := make(chan streamUpdate, 1)
+				host := newFakeHost(func(method string, payload []byte, reply any) error {
+					switch method {
+					case pluginabi.MethodHostModelExecuteStream:
+						*reply.(*pluginapi.HostModelStreamResponse) = pluginapi.HostModelStreamResponse{
+							StatusCode: http.StatusOK,
+							Headers:    http.Header{"Content-Type": {"text/event-stream"}},
+							StreamID:   "up-case",
+						}
+						return nil
+					case pluginabi.MethodHostModelStreamRead:
+						readIdx++
+						if readIdx == 1 {
+							*reply.(*pluginapi.HostModelStreamReadResponse) = pluginapi.HostModelStreamReadResponse{
+								Payload: []byte(tc.firstPayload),
+							}
+							return nil
+						}
+						if tc.secondErr != "" {
+							*reply.(*pluginapi.HostModelStreamReadResponse) = pluginapi.HostModelStreamReadResponse{
+								Error: tc.secondErr,
+								Done:  true,
+							}
+							return nil
+						}
+						*reply.(*pluginapi.HostModelStreamReadResponse) = pluginapi.HostModelStreamReadResponse{
+							Payload: []byte("data: {\"usage\":{\"total_tokens\":5}}\n\n"),
+							Done:    true,
+						}
+						return nil
+					case pluginabi.MethodHostStreamEmit:
+						emitCount++
+						if tc.emitErrOn2 && emitCount == 2 {
+							return errors.New("stream out-case is not open")
+						}
+						return nil
+					case pluginabi.MethodHostStreamClose:
+						var upd streamUpdate
+						_ = json.Unmarshal(payload, &upd)
+						closeCh <- upd
+						return nil
+					case pluginabi.MethodHostModelStreamClose:
+						return nil
+					default:
+						return nil
+					}
+				})
+				p := NewPlugin(eng, host)
+				defer p.Shutdown()
+				if _, err := p.Dispatch(pluginabi.MethodExecutorExecuteStream, mustJSON(t, executorRequest{
+					ExecutorRequest: pluginapi.ExecutorRequest{
+						Model:           "gpt-chat-test",
+						SourceFormat:    config.ProtocolOpenAI,
+						Format:          config.ProtocolOpenAI,
+						OriginalRequest: []byte(`{"model":"gpt-chat-test","stream":true,"messages":[{"role":"user","content":"hi"}]}`),
+					},
+					StreamID: "out-case",
+				})); err != nil {
+					t.Fatalf("execute_stream: %v", err)
+				}
+				upd := <-closeCh
+				if upd.Error == "" || eng.Status().Stats.StreamsFailed != 1 {
+					t.Fatalf("expected failure preserved, got upd=%+v failed=%d", upd, eng.Status().Stats.StreamsFailed)
+				}
+			})
+		}
+	})
 }
