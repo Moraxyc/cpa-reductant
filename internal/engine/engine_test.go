@@ -636,3 +636,31 @@ func TestEngineAllowWildcardsAndPhoneContext(t *testing.T) {
 		}
 	}
 }
+
+func TestEngineKeepsCopilotReasoningOpaqueAndSealedText(t *testing.T) {
+	eng := New(&config.Config{
+		Rules: []config.RuleConfig{
+			{Kind: "SECRET", Regex: `cop-secret-[0-9]{4}`},
+		},
+	})
+	defer eng.Close()
+
+	opaque := "eyJ2IjoxLCJzaWciOiJjb3Atc2VjcmV0LTExMTEifQ=="
+	req := `{"messages":[{"role":"assistant","reasoning_opaque":"` + opaque + `","reasoning_text":"sealed cop-secret-2222","content":"reply cop-secret-3333","tool_calls":[{"id":"call_1","type":"function","function":{"name":"run","arguments":"{\"reasoning_opaque\":\"cop-secret-4444\"}"}}]},{"role":"assistant","reasoning_text":"unsealed cop-secret-5555","content":"ok"}]}`
+	maskedBytes, err := eng.MaskJSON("copilot-reasoning", []byte(req))
+	if err != nil {
+		t.Fatalf("MaskJSON: %v", err)
+	}
+	masked := string(maskedBytes)
+
+	for _, kept := range []string{opaque, "sealed cop-secret-2222"} {
+		if !strings.Contains(masked, kept) {
+			t.Fatalf("expected %q to stay unmasked, got %s", kept, masked)
+		}
+	}
+	for _, mustMask := range []string{"cop-secret-3333", "cop-secret-4444", "cop-secret-5555"} {
+		if strings.Contains(masked, mustMask) {
+			t.Fatalf("expected %q to be masked, got %s", mustMask, masked)
+		}
+	}
+}
