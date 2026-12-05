@@ -23,16 +23,16 @@
     "magpie": {
       "flake": false,
       "locked": {
-        "lastModified": 1796350688,
-        "narHash": "sha256-wstbP30Tp3lSFgXtn7DmglzV6EsRSOdhtr15ZToHoWo=",
+        "lastModified": 1796490250,
+        "narHash": "sha256-C37rhptwEe8Qp24ujYVxzT0szX1T/bD1ToQHDqppDtc=",
         "owner": "yetone",
         "repo": "magpie",
-        "rev": "3e88e057481a1f41d7f07578fa09ac5657611444",
+        "rev": "c460ec880314171ec0d990e73c73fcb662b3315d",
         "type": "github"
       },
       "original": {
         "owner": "yetone",
-        "ref": "v0.1.5564",
+        "ref": "v0.1.5762",
         "repo": "magpie",
         "type": "github"
       }

@@ -3,16 +3,16 @@
     "cliproxyapi": {
       "flake": false,
       "locked": {
-        "lastModified": 1796362938,
-        "narHash": "sha256-VzvafCVJTcG6e3aZACMoUI93SaUKY14vqtNDiXnWDfw=",
+        "lastModified": 1796490996,
+        "narHash": "sha256-gUi6P8d9RCUFIurpilWpYLyUw4HEK1HrFaAQoo1WfAM=",
         "owner": "router-for-me",
         "repo": "CLIProxyAPI",
-        "rev": "720de54a1f26acd9dc50b08ae7132ba5ba2fbc80",
+        "rev": "925a45feffcf925e6dc92bbea1c25421d8a07074",
         "type": "github"
       },
       "original": {
         "owner": "router-for-me",
-        "ref": "v8.1.15",
+        "ref": "v8.1.16",
         "repo": "CLIProxyAPI",
         "type": "github"
       }
