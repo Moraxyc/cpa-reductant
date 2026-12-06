@@ -119,5 +119,5 @@ plugins:
 ## 当前限制
 
 - 进程内推理支持 `astrlink-guard`（CPU、macOS CoreML 及 Windows/Linux Intel NPU Level Zero）。如需 GPU 或独立推理服务，请将 `model.provider` 设为 `http` 对接外部通用或 Presidio 兼容 NER 服务。
-- 不支持 CPA Home 模式与 `/v1/alpha/search`（CPA 宿主限制）。
+- CPA Home 模式下支持非流式请求（走原生 interceptor）；流式请求（依赖 `model_router` + 插件 executor）与 `/v1/alpha/search` 暂不支持（CPA 宿主限制）。
 - `scope_isolation` 为 `false` 时，还原映射在进程内共享；插件卸载或路由失败时，CPA 回退到原生上游转发。

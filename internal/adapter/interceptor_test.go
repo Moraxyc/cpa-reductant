@@ -26,14 +26,15 @@ func TestInterceptorFallbackCountTokensGeminiAndNoOps(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 
-	// 1. Normal model_router request must be a no-op in interceptor hooks.
+	// 1. Streaming model_router request must be a no-op in interceptor hooks.
 	noopBefore, err := p.Dispatch(pluginabi.MethodRequestInterceptBefore, mustJSON(t, requestInterceptRequest{
 		RequestInterceptRequest: pluginapi.RequestInterceptRequest{
-			RequestID:      "req-routed",
+			RequestID:      "req-routed-stream",
 			SourceFormat:   config.ProtocolClaude,
 			Model:          "claude-sonnet-test",
 			RequestedModel: "claude-sonnet-test",
-			Body:           mustJSON(t, map[string]any{"model": "claude-sonnet-test", "messages": []any{map[string]any{"role": "user", "content": term}}}),
+			Stream:         true,
+			Body:           mustJSON(t, map[string]any{"model": "claude-sonnet-test", "stream": true, "messages": []any{map[string]any{"role": "user", "content": term}}}),
 			Metadata:       map[string]any{requestPathMetadataKey: "/v1/messages"},
 		},
 	}))
@@ -41,10 +42,93 @@ func TestInterceptorFallbackCountTokensGeminiAndNoOps(t *testing.T) {
 		t.Fatalf("noop intercept before: %v", err)
 	}
 	if resp := noopBefore.(pluginapi.RequestInterceptResponse); resp.Terminate || len(resp.Body) != 0 {
-		t.Fatalf("expected routed request to be a no-op in intercept_before, got %+v", resp)
+		t.Fatalf("expected routed stream request to be a no-op in intercept_before, got %+v", resp)
 	}
-	if p.getSession("req-routed") != nil {
-		t.Fatal("expected no fallback session for routed request")
+	if p.getSession("req-routed-stream") != nil {
+		t.Fatal("expected no interceptor session for routed stream request")
+	}
+
+	// 1b. Non-streaming Claude and Responses compaction requests are handled natively via interceptors.
+	beforeClaude, err := p.Dispatch(pluginabi.MethodRequestInterceptBefore, mustJSON(t, requestInterceptRequest{
+		RequestInterceptRequest: pluginapi.RequestInterceptRequest{
+			RequestID:      "req-claude-nonstream",
+			SourceFormat:   config.ProtocolClaude,
+			Model:          "claude-sonnet-test",
+			RequestedModel: "claude-sonnet-test",
+			Stream:         false,
+			Body:           mustJSON(t, map[string]any{"model": "claude-sonnet-test", "messages": []any{map[string]any{"role": "user", "content": term}}}),
+			Metadata:       map[string]any{requestPathMetadataKey: "/v1/messages"},
+		},
+	}))
+	if err != nil {
+		t.Fatalf("claude non-stream intercept before: %v", err)
+	}
+	maskedClaude := beforeClaude.(pluginapi.RequestInterceptResponse)
+	if maskedClaude.Terminate || len(maskedClaude.Body) == 0 || strings.Contains(string(maskedClaude.Body), term) {
+		t.Fatalf("expected masked claude non-stream body, got %+v", maskedClaude)
+	}
+	var claudeMap map[string]any
+	if err := json.Unmarshal(maskedClaude.Body, &claudeMap); err != nil {
+		t.Fatalf("decode masked claude: %v", err)
+	}
+	claudePlaceholder := claudeMap["messages"].([]any)[0].(map[string]any)["content"].(string)
+	afterClaude, err := p.Dispatch(pluginabi.MethodResponseInterceptAfter, mustJSON(t, responseInterceptRequest{
+		ResponseInterceptRequest: pluginapi.ResponseInterceptRequest{
+			Kind:            pluginapi.ResponseInterceptKindExecution,
+			RequestID:       "req-claude-nonstream",
+			SourceFormat:    config.ProtocolClaude,
+			Model:           "claude-sonnet-test",
+			RequestedModel:  "claude-sonnet-test",
+			ResponseHeaders: http.Header{"Content-Type": {"application/json"}},
+			Body:            mustJSON(t, map[string]any{"content": []any{map[string]any{"type": "text", "text": claudePlaceholder}}}),
+		},
+	}))
+	if err != nil {
+		t.Fatalf("claude non-stream intercept after: %v", err)
+	}
+	if !strings.Contains(string(afterClaude.(pluginapi.ResponseInterceptResponse).Body), term) {
+		t.Fatalf("expected restored claude non-stream response with %q, got %s", term, afterClaude.(pluginapi.ResponseInterceptResponse).Body)
+	}
+
+	beforeCompact, err := p.Dispatch(pluginabi.MethodRequestInterceptBefore, mustJSON(t, requestInterceptRequest{
+		RequestInterceptRequest: pluginapi.RequestInterceptRequest{
+			RequestID:      "req-responses-compact",
+			SourceFormat:   config.ProtocolOpenAIResponse,
+			Model:          "claude-sonnet-test",
+			RequestedModel: "claude-sonnet-test",
+			Stream:         false,
+			Body:           mustJSON(t, map[string]any{"model": "claude-sonnet-test", "input": term}),
+			Metadata:       map[string]any{requestPathMetadataKey: "/v1/responses/compact"},
+		},
+	}))
+	if err != nil {
+		t.Fatalf("responses compact intercept before: %v", err)
+	}
+	maskedCompact := beforeCompact.(pluginapi.RequestInterceptResponse)
+	if maskedCompact.Terminate || len(maskedCompact.Body) == 0 || strings.Contains(string(maskedCompact.Body), term) {
+		t.Fatalf("expected masked responses compact body, got %+v", maskedCompact)
+	}
+	var compactMap map[string]any
+	if err := json.Unmarshal(maskedCompact.Body, &compactMap); err != nil {
+		t.Fatalf("decode masked compact: %v", err)
+	}
+	compactPlaceholder := compactMap["input"].(string)
+	afterCompact, err := p.Dispatch(pluginabi.MethodResponseInterceptAfter, mustJSON(t, responseInterceptRequest{
+		ResponseInterceptRequest: pluginapi.ResponseInterceptRequest{
+			Kind:            pluginapi.ResponseInterceptKindExecution,
+			RequestID:       "req-responses-compact",
+			SourceFormat:    config.ProtocolOpenAIResponse,
+			Model:           "claude-sonnet-test",
+			RequestedModel:  "claude-sonnet-test",
+			ResponseHeaders: http.Header{"Content-Type": {"application/json"}},
+			Body:            mustJSON(t, map[string]any{"object": "response.compaction", "output": []any{map[string]any{"type": "message", "content": []any{map[string]any{"type": "output_text", "text": compactPlaceholder}}}}}),
+		},
+	}))
+	if err != nil {
+		t.Fatalf("responses compact intercept after: %v", err)
+	}
+	if !strings.Contains(string(afterCompact.(pluginapi.ResponseInterceptResponse).Body), term) {
+		t.Fatalf("expected restored compact response with %q, got %s", term, afterCompact.(pluginapi.ResponseInterceptResponse).Body)
 	}
 
 	// 2. model_list response must be a no-op.

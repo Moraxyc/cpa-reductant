@@ -122,13 +122,15 @@ func TestModelRouteSupportedAndSkippedCases(t *testing.T) {
 			continue
 		}
 		resp, err := p.Dispatch(pluginabi.MethodModelRoute, mustJSON(t, routeRequest{
-			SourceFormat:   format,
-			RequestedModel: "any-model",
-			Stream:         format == config.ProtocolGemini,
-			Body:           []byte(`{"model":"any-model"}`),
+			ModelRouteRequest: pluginapi.ModelRouteRequest{
+				SourceFormat:   format,
+				RequestedModel: "any-model",
+				Stream:         true,
+				Body:           []byte(`{"model":"any-model"}`),
+			},
 		}))
 		if err != nil || !resp.(pluginapi.ModelRouteResponse).Handled {
-			t.Fatalf("expected %q to be handled, got %#v, err=%v", format, resp, err)
+			t.Fatalf("expected streaming %q to be handled, got %#v, err=%v", format, resp, err)
 		}
 	}
 
@@ -137,55 +139,93 @@ func TestModelRouteSupportedAndSkippedCases(t *testing.T) {
 		req  routeRequest
 	}{
 		{
-			name: "claude count_tokens",
+			name: "claude non-stream",
 			req: routeRequest{
-				SourceFormat:   config.ProtocolClaude,
-				RequestedModel: "claude-sonnet-test",
-				Body:           []byte(`{"model":"claude-sonnet-test","messages":[]}`),
-				Metadata:       map[string]any{requestPathMetadataKey: "/v1/messages/count_tokens"},
+				ModelRouteRequest: pluginapi.ModelRouteRequest{
+					SourceFormat:   config.ProtocolClaude,
+					RequestedModel: "claude-sonnet-test",
+					Stream:         false,
+					Body:           []byte(`{"model":"claude-sonnet-test","messages":[]}`),
+				},
 			},
 		},
 		{
-			name: "interactions agent",
+			name: "openai responses compact",
 			req: routeRequest{
-				SourceFormat:   config.ProtocolInteractions,
-				RequestedModel: "deep-research-agent",
-				Body:           []byte(`{"agent":"deep-research-agent","input":"hi"}`),
+				ModelRouteRequest: pluginapi.ModelRouteRequest{
+					SourceFormat:   config.ProtocolOpenAIResponse,
+					RequestedModel: "gpt-5-codex",
+					Stream:         false,
+					Alt:            "responses/compact",
+					Body:           []byte(`{"model":"gpt-5-codex","input":[]}`),
+				},
+			},
+		},
+		{
+			name: "claude count_tokens",
+			req: routeRequest{
+				ModelRouteRequest: pluginapi.ModelRouteRequest{
+					SourceFormat:   config.ProtocolClaude,
+					RequestedModel: "claude-sonnet-test",
+					Body:           []byte(`{"model":"claude-sonnet-test","messages":[]}`),
+					Metadata:       map[string]any{requestPathMetadataKey: "/v1/messages/count_tokens"},
+				},
+			},
+		},
+		{
+			name: "interactions agent stream",
+			req: routeRequest{
+				ModelRouteRequest: pluginapi.ModelRouteRequest{
+					SourceFormat:   config.ProtocolInteractions,
+					RequestedModel: "deep-research-agent",
+					Stream:         true,
+					Body:           []byte(`{"agent":"deep-research-agent","input":"hi"}`),
+				},
 			},
 		},
 		{
 			name: "gemini non-stream generateContent",
 			req: routeRequest{
-				SourceFormat:   config.ProtocolGemini,
-				RequestedModel: "gemini-2.5-flash",
-				Stream:         false,
-				Body:           []byte(`{"contents":[]}`),
+				ModelRouteRequest: pluginapi.ModelRouteRequest{
+					SourceFormat:   config.ProtocolGemini,
+					RequestedModel: "gemini-2.5-flash",
+					Stream:         false,
+					Body:           []byte(`{"contents":[]}`),
+				},
 			},
 		},
 		{
 			name: "gemini generateContentRequest",
 			req: routeRequest{
-				SourceFormat:   config.ProtocolGemini,
-				RequestedModel: "gemini-2.5-flash",
-				Stream:         false,
-				Body:           []byte(`{"generateContentRequest":{"contents":[]}}`),
+				ModelRouteRequest: pluginapi.ModelRouteRequest{
+					SourceFormat:   config.ProtocolGemini,
+					RequestedModel: "gemini-2.5-flash",
+					Stream:         false,
+					Body:           []byte(`{"generateContentRequest":{"contents":[]}}`),
+				},
 			},
 		},
 		{
 			name: "openai decisions",
 			req: routeRequest{
-				SourceFormat:   config.ProtocolOpenAIDecisions,
-				RequestedModel: "gpt-5-decisions",
-				Body:           []byte(`{"model":"gpt-5-decisions","input":"hi","questions":[]}`),
-				Metadata:       map[string]any{requestPathMetadataKey: "/v1/decisions"},
+				ModelRouteRequest: pluginapi.ModelRouteRequest{
+					SourceFormat:   config.ProtocolOpenAIDecisions,
+					RequestedModel: "gpt-5-decisions",
+					Stream:         true,
+					Body:           []byte(`{"model":"gpt-5-decisions","input":"hi","questions":[]}`),
+					Metadata:       map[string]any{requestPathMetadataKey: "/v1/decisions"},
+				},
 			},
 		},
 		{
 			name: "codex alpha search",
 			req: routeRequest{
-				SourceFormat:   "codex-alpha-search",
-				RequestedModel: "gpt-5-codex",
-				Body:           []byte(`{"model":"gpt-5-codex"}`),
+				ModelRouteRequest: pluginapi.ModelRouteRequest{
+					SourceFormat:   "codex-alpha-search",
+					RequestedModel: "gpt-5-codex",
+					Stream:         true,
+					Body:           []byte(`{"model":"gpt-5-codex"}`),
+				},
 			},
 		},
 	}
@@ -198,6 +238,34 @@ func TestModelRouteSupportedAndSkippedCases(t *testing.T) {
 			}
 			if resp.(pluginapi.ModelRouteResponse).Handled {
 				t.Fatalf("expected %s to pass through unhandled", tc.name)
+			}
+		})
+	}
+}
+
+func TestSchemaVersionNegotiation(t *testing.T) {
+	p := NewPlugin(engine.New(nil), newFakeHost(nil))
+	defer p.Shutdown()
+
+	cases := []struct {
+		name    string
+		payload map[string]any
+		want    uint32
+	}{
+		{name: "omitted defaults to plugin version", payload: map[string]any{}, want: pluginabi.SchemaVersion},
+		{name: "older host negotiates down", payload: map[string]any{"schema_version": pluginabi.SchemaVersionSchedulerPickCancel}, want: pluginabi.SchemaVersionSchedulerPickCancel},
+		{name: "matching host uses v12", payload: map[string]any{"schema_version": pluginabi.SchemaVersionCompaction}, want: pluginabi.SchemaVersionCompaction},
+		{name: "newer host caps at plugin version", payload: map[string]any{"schema_version": pluginabi.SchemaVersion + 5}, want: pluginabi.SchemaVersion},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			reg, err := p.Dispatch(pluginabi.MethodPluginRegister, mustJSON(t, tc.payload))
+			if err != nil {
+				t.Fatalf("register: %v", err)
+			}
+			got, ok := reg.(map[string]any)["schema_version"].(uint32)
+			if !ok || got != tc.want {
+				t.Fatalf("schema_version = %#v, want %d", reg.(map[string]any)["schema_version"], tc.want)
 			}
 		})
 	}

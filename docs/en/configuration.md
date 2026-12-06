@@ -119,5 +119,5 @@ Both JSON and streaming SSE are supported unless noted:
 ## Limitations
 
 - In-process inference supports `astrlink-guard` on CPU, macOS CoreML, and Windows/Linux Intel NPU (Level Zero). For GPU or remote inference, use `model.provider: http` with an external generic or Presidio-compatible NER server.
-- CPA Home mode and `/v1/alpha/search` are not supported (CPA host limitation).
+- In CPA Home mode, non-streaming requests are supported via native interceptors; streaming requests (which rely on `model_router` + plugin executor) and `/v1/alpha/search` are not supported (CPA host limitation).
 - With `scope_isolation: false`, restoration state is shared across the process. If the plugin unloads or routing fails, CPA falls back to its normal upstream routing.

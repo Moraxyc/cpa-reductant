@@ -53,17 +53,23 @@ func TestModelRouteAndExecuteRestore(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 
-	routeSelected, err := p.Dispatch(pluginabi.MethodModelRoute, mustJSON(t, map[string]string{
-		"SourceFormat":   config.DefaultProtocol,
-		"RequestedModel": "claude-sonnet-test",
+	routeSelected, err := p.Dispatch(pluginabi.MethodModelRoute, mustJSON(t, routeRequest{
+		ModelRouteRequest: pluginapi.ModelRouteRequest{
+			SourceFormat:   config.DefaultProtocol,
+			RequestedModel: "claude-sonnet-test",
+			Stream:         true,
+		},
 	}))
 	if err != nil || !routeSelected.(pluginapi.ModelRouteResponse).Handled {
-		t.Fatalf("expected selected model to be handled, got %#v, err=%v", routeSelected, err)
+		t.Fatalf("expected selected streaming model to be handled, got %#v, err=%v", routeSelected, err)
 	}
 
-	routeSkipped, err := p.Dispatch(pluginabi.MethodModelRoute, mustJSON(t, map[string]string{
-		"SourceFormat":   config.DefaultProtocol,
-		"RequestedModel": "claude-haiku-other",
+	routeSkipped, err := p.Dispatch(pluginabi.MethodModelRoute, mustJSON(t, routeRequest{
+		ModelRouteRequest: pluginapi.ModelRouteRequest{
+			SourceFormat:   config.DefaultProtocol,
+			RequestedModel: "claude-haiku-other",
+			Stream:         true,
+		},
 	}))
 	if err != nil || routeSkipped.(pluginapi.ModelRouteResponse).Handled {
 		t.Fatalf("expected unselected model to pass through, got %#v, err=%v", routeSkipped, err)

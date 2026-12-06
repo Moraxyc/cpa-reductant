@@ -27,11 +27,8 @@ type HostCaller interface {
 }
 
 type routeRequest struct {
-	SourceFormat   string         `json:"SourceFormat"`
-	RequestedModel string         `json:"RequestedModel"`
-	Stream         bool           `json:"Stream"`
-	Body           []byte         `json:"Body"`
-	Metadata       map[string]any `json:"Metadata"`
+	pluginapi.ModelRouteRequest
+	HostCallbackID string `json:"host_callback_id"`
 }
 
 type requestInterceptRequest struct {
@@ -224,7 +221,7 @@ func (p *Plugin) Dispatch(method string, input []byte) (any, error) {
 		p.engine.Update(cfg)
 		protocols := config.SupportedProtocols()
 		return map[string]any{
-			"schema_version": pluginabi.SchemaVersion,
+			"schema_version": negotiatedSchemaVersion(p.hostSchemaVersion.Load()),
 			"metadata":       config.Metadata(),
 			"capabilities": map[string]any{
 				"model_router":                        true,
@@ -346,14 +343,25 @@ func (p *Plugin) Dispatch(method string, input []byte) (any, error) {
 	}
 }
 
+func negotiatedSchemaVersion(hostVersion uint32) uint32 {
+	if hostVersion == 0 || hostVersion >= pluginabi.SchemaVersion {
+		return pluginabi.SchemaVersion
+	}
+	return hostVersion
+}
+
+// shouldSkipRoute routes all non-streaming requests through CPA's native
+// request/response interceptors (avoiding a host.model.execute hop and keeping
+// Home mode working) while reserving model_router + executor for streaming
+// paths that need writer.Finish() before the downstream SSE stream closes.
 func shouldSkipRoute(protocol string, stream bool, body []byte, metadata map[string]any) bool {
+	if !stream {
+		return true
+	}
 	if reqPath, _ := metadata[requestPathMetadataKey].(string); strings.HasSuffix(strings.TrimSpace(reqPath), "/count_tokens") {
 		return true
 	}
 	if protocol == config.ProtocolInteractions && isInteractionsAgentRequest(body) {
-		return true
-	}
-	if protocol == config.ProtocolGemini && !stream {
 		return true
 	}
 	if protocol == config.ProtocolOpenAIDecisions {

@@ -7,6 +7,7 @@ import (
 	"github.com/moraxyc/cpa-reductant/internal/config"
 	"github.com/moraxyc/cpa-reductant/internal/engine"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
 func BenchmarkStreamPayloadNormalizer(b *testing.B) {
@@ -44,10 +45,12 @@ exclude_models: ["ollama/*", "claude-haiku-*"]
 	defer p.Shutdown()
 
 	reqBytes, err := json.Marshal(routeRequest{
-		SourceFormat:   config.ProtocolClaude,
-		RequestedModel: "claude-sonnet-4",
-		Stream:         true,
-		Body:           []byte(`{"model":"claude-sonnet-4","messages":[{"role":"user","content":"hi"}]}`),
+		ModelRouteRequest: pluginapi.ModelRouteRequest{
+			SourceFormat:   config.ProtocolClaude,
+			RequestedModel: "claude-sonnet-4",
+			Stream:         true,
+			Body:           []byte(`{"model":"claude-sonnet-4","messages":[{"role":"user","content":"hi"}]}`),
+		},
 	})
 	if err != nil {
 		b.Fatal(err)
