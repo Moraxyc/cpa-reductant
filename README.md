@@ -1,8 +1,8 @@
-**English** | [简体中文](docs/zh/README.md)
-
 # CPA Reductant
 
-Reversible redaction plugin for [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) (CPA). It masks secrets, personal data, and custom terms in outbound LLM requests, then restores them in JSON and streaming SSE responses.
+**English** | [简体中文](docs/zh/README.md)
+
+Reversible redaction plugin for [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) (CPA). Masks secrets, personal data, and custom terms on outbound LLM requests, then restores them in JSON and streaming SSE responses.
 
 ```text
 Client ──▶ CLIProxyAPI + cpa-reductant (Mask / Warn / Block) ──▶ Upstream LLM
@@ -11,10 +11,9 @@ Client ◀── CLIProxyAPI + cpa-reductant (Restore, JSON & SSE) ◀── Ups
 
 ## Features
 
-- Replaces matched values with deterministic HMAC placeholders (or optional shape-preserving fakes) on requests, and restores them on responses.
-- Combines built-in secret and structured PII rules (`home`, `userhost`, `ip`, and `bucket` are off by default to avoid matching local paths and addresses), custom wordlists/prefix/regex rules, and an optional PII model (`astrlink-guard` locally or an HTTP/Presidio NER service).
-- Supports per-model/per-protocol policy overrides, optional per-`CallerScope` restoration isolation, async webhook alerts, Prometheus `/metrics`, and a management UI with preview and temporary in-memory debug capture.
-- Works across `claude`, `openai`, `openai-decisions`, `openai-response` (including WebSocket client input), `gemini`, `interactions`, `openai-image`, `openai-speech`, `openai-video`, `codex`, and `antigravity`.
+- Deterministic HMAC placeholders (or shape-preserving stand-ins) on requests, restored on JSON and SSE responses.
+- Built-in secret and structured PII rules, custom wordlists/prefix/regex rules, and optional NER (`astrlink-guard` locally or HTTP/Presidio).
+- Per-model/protocol policies, `CallerScope` tenant isolation, async webhook alerts, Prometheus `/metrics`, and a management UI with preview and debug capture.
 
 ## Installation
 
@@ -24,7 +23,7 @@ Download `cpa-reductant_<version>_<os>_<arch>.zip` (`linux`/`darwin`/`windows` �
 
 ### Nix
 
-Use `packages.<system>.cpa-reductant` or `overlays.default` (`pkgs.cpa-reductant`). The shared library is installed at `$out/lib/cliproxyapi/plugins/<os>/<arch>/cpa-reductant.<ext>`.
+Use `packages.<system>.cpa-reductant` or `overlays.default` (`pkgs.cpa-reductant`). Output path: `$out/lib/cliproxyapi/plugins/<os>/<arch>/cpa-reductant.<ext>`.
 
 ### Enable in `config.yaml`
 
@@ -37,14 +36,14 @@ plugins:
       enabled: true
 ```
 
-Start or reload CPA. By default, all configured models and supported protocols run with built-in secret and personal-data rules enabled.
+Start or reload CPA. Defaults protect all supported models and protocols with built-in secret and personal-data rules.
 
 ## Documentation
 
-- [Configuration Reference](docs/en/configuration.md) — routing globs, `policies`, built-in rules, `scope_isolation`, `alerts`, and limitations
-- [PII Model Guide](docs/en/local-model.md) — local `astrlink-guard` setup, offline weights, and remote HTTP/Presidio NER
-- [Management UI & API](docs/en/management.md) — dashboard, preview, debug capture, Prometheus `/metrics`, and HTTP endpoints
-- [Developer Guide](docs/en/DEVELOPMENT.md) — architecture, Magpie patches, builds, tests, and upstream sync
+- [Configuration](docs/en/configuration.md) — options, `policies`, rules, protocols, and limitations
+- [PII Model](docs/en/pii-model.md) — local `astrlink-guard` and remote HTTP/Presidio NER
+- [Management UI & API](docs/en/management.md) — web dashboard, preview, debug capture, `/metrics`, and HTTP endpoints
+- [Development](docs/en/development.md) — layout, builds, tests, CI, and upstream upgrades
 
 ## Credits
 

@@ -1,31 +1,32 @@
+# Management UI & API
+
 **English** | [简体中文](../zh/management.md)
 
-# Management UI & Operations API
+## Web UI
 
-## Web Dashboard
+- **CPA Console portal**: select `cpa-reductant` under **Plugins** in `management.html`, or open `/v0/resource/plugins/cpa-reductant/ui`. Sign in with `management.secret-key` (stored in current tab `sessionStorage`).
+- **Direct SSR dashboard**: `GET /v0/management/cpa-reductant/ui` renders the dashboard directly with auth headers.
 
-Open CPA's console (`management.html`) and select `cpa-reductant` under **Plugins**, or open `/v0/resource/plugins/cpa-reductant/ui` directly. Authenticate with `management.secret-key` from `config.yaml` (kept in browser `sessionStorage` for the current tab).
+Capabilities:
 
-What the UI exposes:
+- **Status & events**: active policy, counters, average/P95 latency, protocol/model breakdown, and recent zero-plaintext audit events.
+- **Preview**: dry-run plain text or JSON payloads (`mode: "json"`) with optional `model`/`protocol` and temporary `override`. Mutates neither counters nor mappings.
+- **Debug capture**: in-memory request/response diff (default TTL 5 min, max 30 min) with token highlighting, JSON export, and copyable `allow` YAML snippets.
+- **Local model**: inspect `astrlink-guard` weight status/path and trigger or retry downloads.
 
-- **Status & events**: active policy switches, mask/warn/block/restore counters, average and P95 latency, per-protocol and per-model breakdowns, and recent audit events (placeholders and kinds only, never plaintext).
-- **Preview**: test plain text or JSON request payloads (`mode: "json"`) against the active config, a target `model`/`protocol` policy, or temporary `override` fields (`words`, `allow`, `shape`, etc.). Previews do not mutate counters or placeholder mappings.
-- **Debug capture**: temporarily capture request/response pairs in memory (default TTL 5 min, max 30 min) to inspect raw request, masked request, upstream response, and restored response with inline token highlighting, JSON export, and copyable `allow` YAML snippets.
-- **Local model**: view `astrlink-guard` weight status, resolved path, and download progress, or trigger/retry a download.
-
-Block, fallback, and model download events are also written to CPA host logs.
+Block, fallback, and download events are also written to CPA host logs.
 
 ## HTTP API
 
-All endpoints require `management.secret-key` via `Authorization: Bearer <secret-key>` or `X-Management-Key: <secret-key>`.
+Requires `management.secret-key` via `Authorization: Bearer <key>` or `X-Management-Key: <key>`.
 
-| Endpoint | Purpose | Query Params / JSON Body |
+| Endpoint | Purpose | Query / JSON Body |
 | --- | --- | --- |
-| `GET /v0/management/cpa-reductant/ui` | Server-rendered HTML dashboard | `?refresh=5`, `?events=N`, `?action=...` |
-| `GET /v0/management/cpa-reductant/status` | JSON status and metrics snapshot | `?format=html`, `?events=N`, `?action=mask\|warn\|block\|restore\|passthrough\|error` |
-| `GET /v0/management/cpa-reductant/metrics` | Prometheus metrics (`0.0.4` text format) | — |
-| `POST /v0/management/cpa-reductant/preview` | Side-effect-free masking preview | `{"text": "...", "mode": "text\|json", "protocol": "...", "model": "...", "override": {...}}` |
-| `GET /v0/management/cpa-reductant/debug/capture` | List or fetch in-memory captures | `?id=`, `?limit=`, `?protocol=`, `?model=` |
-| `POST /v0/management/cpa-reductant/debug/capture` | Enable/disable capture or update TTL | `{"enabled": true, "ttl_seconds": 300}` |
-| `DELETE /v0/management/cpa-reductant/debug/capture` | Clear captured entries | — |
-| `POST /v0/management/cpa-reductant/model/download` | Start or retry local model download | `{"mirror": "..."}` (optional) |
+| `GET /v0/management/cpa-reductant/ui` | Server-rendered HTML dashboard | `?refresh=5`, `?events=N`, `?action=...`, `?lang=en\|zh` |
+| `GET /v0/management/cpa-reductant/status` | Status and metrics snapshot | `?format=html\|json`, `?events=N`, `?action=mask\|warn\|block\|restore\|passthrough\|error`, `?lang=en\|zh` |
+| `GET /v0/management/cpa-reductant/metrics` | Prometheus metrics (`0.0.4`) | — |
+| `POST /v0/management/cpa-reductant/preview` | Read-only redaction preview | `{"text": "...", "mode": "text\|json", "protocol": "...", "model": "...", "override": {...}}` |
+| `GET /v0/management/cpa-reductant/debug/capture` | List or fetch captured entries | `?id=`, `?limit=`, `?protocol=`, `?model=` |
+| `POST /v0/management/cpa-reductant/debug/capture` | Toggle capture or update limits | `{"enabled": true, "ttl_seconds": 300, "max_entries": 30, "clear": false}` |
+| `DELETE /v0/management/cpa-reductant/debug/capture` | Clear all captured entries | — |
+| `POST /v0/management/cpa-reductant/model/download` | Trigger or retry model download | `{"mirror": "..."}` (optional) |
