@@ -4,7 +4,7 @@
 
 ## Web 面板
 
-- **CPA 控制台入口**：在 `management.html` 左侧「插件」选择 `cpa-reductant`，或直接访问 `/v0/resource/plugins/cpa-reductant/ui`，使用 `management.secret-key` 登录（仅存于当前标签页 `sessionStorage`）。
+- **CPA 控制台入口**：在 `management.html` 左侧「插件」选择 **CPA Reductant**，或直接访问 `/v0/resource/plugins/cpa-reductant/ui`，使用 `management.secret-key` 登录（仅存于当前标签页 `sessionStorage`）。
 - **服务端渲染看板**：携带认证头直接请求 `GET /v0/management/cpa-reductant/ui`。
 
 功能：

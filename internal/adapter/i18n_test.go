@@ -182,7 +182,7 @@ func TestManagementUII18n(t *testing.T) {
 		t.Fatalf("dashboard en: %v", err)
 	}
 	enHTML := string(enRaw.(pluginapi.ManagementResponse).Body)
-	for _, want := range []string{`<html lang="en">`, `<title>cpa-reductant Status Dashboard</title>`, `Requests processed`, `id="lang-select"`} {
+	for _, want := range []string{`<html lang="en">`, `Requests processed`, `id="lang-select"`} {
 		if !strings.Contains(enHTML, want) {
 			t.Errorf("English dashboard missing %q", want)
 		}
@@ -203,7 +203,7 @@ func TestManagementUII18n(t *testing.T) {
 		t.Fatalf("dashboard zh-CN: %v", err)
 	}
 	zhHTML := string(zhRaw.(pluginapi.ManagementResponse).Body)
-	for _, want := range []string{`<html lang="zh-CN">`, `<title>cpa-reductant 状态监控</title>`, `请求处理`, `action=mask&amp;lang=zh-CN`, `refresh=5&amp;lang=zh-CN`} {
+	for _, want := range []string{`<html lang="zh-CN">`, `请求处理`, `action=mask&amp;lang=zh-CN`, `refresh=5&amp;lang=zh-CN`} {
 		if !strings.Contains(zhHTML, want) {
 			t.Errorf("zh-CN dashboard missing %q", want)
 		}

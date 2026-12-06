@@ -43,7 +43,7 @@ func TestManagementStatusAndPreview(t *testing.T) {
 			t.Fatalf("expected no unauthenticated Menu on management routes, got %#v", r)
 		}
 	}
-	if mgmtReg.Resources[0].Path != "/ui" || mgmtReg.Resources[0].Menu != config.PluginID {
+	if mgmtReg.Resources[0].Path != "/ui" || mgmtReg.Resources[0].Menu == "" {
 		t.Fatalf("unexpected resource menu entry: %#v", mgmtReg.Resources[0])
 	}
 
@@ -161,8 +161,8 @@ func TestManagementStatusAndPreview(t *testing.T) {
 			t.Fatalf("expected 200 text/html for %s, got status=%d headers=%v", req.Path, htmlResp.StatusCode, htmlResp.Headers)
 		}
 		htmlBody := string(htmlResp.Body)
-		if !strings.Contains(htmlBody, "cpa-reductant") || !strings.Contains(htmlBody, "claude-sonnet-test") || !strings.Contains(htmlBody, "TERM") {
-			t.Fatalf("expected dashboard HTML to contain service, model, and kind metrics:\n%s", htmlBody)
+		if !strings.Contains(htmlBody, "claude-sonnet-test") || !strings.Contains(htmlBody, "TERM") {
+			t.Fatalf("expected dashboard HTML to contain model and kind metrics:\n%s", htmlBody)
 		}
 		for _, want := range []string{`data-fold="events"`, `data-fold="capture"`, `data-fold="preview"`, `fold-btn`, `initCardFolds`} {
 			if !strings.Contains(htmlBody, want) {

@@ -16,7 +16,8 @@ import (
 )
 
 const (
-	PluginID = "cpa-reductant"
+	PluginID          = "cpa-reductant"
+	PluginDisplayName = "CPA Reductant"
 
 	// Protocol identifiers matching CLIProxyAPI/sdk/translator & internal/constant.
 	ProtocolClaude          = "claude"

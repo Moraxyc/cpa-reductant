@@ -75,7 +75,7 @@ func managementRegistrationResponse() pluginapi.ManagementRegistrationResponse {
 		Resources: []pluginapi.ResourceRoute{
 			{
 				Path:        resourceUIPath,
-				Menu:        config.PluginID,
+				Menu:        config.PluginDisplayName,
 				Description: "Observability dashboard and redaction preview",
 			},
 		},

@@ -4,7 +4,7 @@
 
 ## Web UI
 
-- **CPA Console portal**: select `cpa-reductant` under **Plugins** in `management.html`, or open `/v0/resource/plugins/cpa-reductant/ui`. Sign in with `management.secret-key` (stored in current tab `sessionStorage`).
+- **CPA Console portal**: select **CPA Reductant** under **Plugins** in `management.html`, or open `/v0/resource/plugins/cpa-reductant/ui`. Sign in with `management.secret-key` (stored in current tab `sessionStorage`).
 - **Direct SSR dashboard**: `GET /v0/management/cpa-reductant/ui` renders the dashboard directly with auth headers.
 
 Capabilities:
