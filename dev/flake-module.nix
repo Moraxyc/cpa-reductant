@@ -9,7 +9,7 @@
     let
       cliproxyapi = pkgs.cliproxyapi.overrideAttrs (
         _finalAttrs: _prevAttrs: {
-          version = "8.1.16";
+          version = "8.1.17";
           src = inputs.cliproxyapi;
           vendorHash = "sha256-WUbMD30d1CU1KWFey8dIG0K/lO4TCObiuDJowITRwk8=";
         }
