@@ -334,6 +334,13 @@ type Engine struct {
 	logger Logger
 }
 
+func sentPathForKeyPath(keyPath string) string {
+	if keyPath == "" {
+		return ""
+	}
+	return keyPath + ".sent"
+}
+
 func New(cfg *config.Config) *Engine {
 	if cfg == nil {
 		cfg = &config.Config{}
@@ -342,6 +349,7 @@ func New(cfg *config.Config) *Engine {
 	if keyPath != "" {
 		redact.SetKeyPath(keyPath)
 	}
+	redact.SetSentPath(sentPathForKeyPath(keyPath))
 	weights := newModelDownloader()
 	e := &Engine{
 		store:          magpiePlaceholderStore{},
@@ -421,10 +429,14 @@ func (e *Engine) Update(cfg *config.Config) {
 			e.keyPathErr = ""
 		}
 	} else {
+		prevKeyPath := e.keyPathInitial
 		e.keyPathInitial = keyPath
 		e.keyPathErr = ""
 		if keyPath != "" {
 			redact.SetKeyPath(keyPath)
+			redact.SetSentPath(sentPathForKeyPath(keyPath))
+		} else if prevKeyPath != "" {
+			redact.SetSentPath("")
 		}
 	}
 	e.metaMu.Unlock()
@@ -457,6 +469,7 @@ func (e *Engine) Close() {
 	if e == nil {
 		return
 	}
+	redact.FlushSent()
 	if e.alerts != nil {
 		e.alerts.Close()
 	}

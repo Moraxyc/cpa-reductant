@@ -99,7 +99,7 @@ plugins:
 
 ### 密钥、租户隔离与告警
 
-- `key_path`（或 `CPA_REDUCTANT_KEY_PATH`）用于持久化 32 字节 HMAC 密钥，确保 CPA 重启后历史对话中的占位符仍可还原；未配置则每次启动重新生成内存密钥。首次脱敏发生后，热重载不会切换 `key_path`，修改需重启 CPA。
+- `key_path`（或 `CPA_REDUCTANT_KEY_PATH`）用于持久化 32 字节 HMAC 密钥，确保 CPA 重启后历史对话中的占位符仍可还原，并在同路径旁自动维护 `<key_path>.sent` 记忆文件（仅存带密钥的哈希与偏移，不含明文），让重启后继续的对话保持原有脱敏前缀、避免上游 Prompt Cache 失效；未配置则每次启动重新生成内存密钥且记忆仅保留在内存中。首次脱敏发生后，热重载不会切换 `key_path`，修改需重启 CPA。
 - 开启 `scope_isolation` 后，插件会在有界 LRU/TTL 表（`scope_ttl_seconds` 默认 `86400`）中按 CPA `CallerScope` 记录每个租户生成的占位符，响应与 SSE 流只还原同一作用域下的占位符。
 - `alerts` 通过有界异步队列向 `alerts.webhook_url` 发送不含明文的 `FilterEvent` JSON；Webhook 变慢或失败时会丢弃溢出事件，不阻塞请求处理。
 

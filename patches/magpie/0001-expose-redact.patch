@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..c7e8c91
 --- /dev/null
 +++ b/pkg/redact/redact.go
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,53 @@
 +package redact
 +
 +import (
@@ -38,6 +38,8 @@ index 0000000..c7e8c91
 +
 +func HasPlaceholder(s string) bool                  { return redact.HasPlaceholder(s) }
 +func SetKeyPath(path string)                        { redact.SetKeyPath(path) }
++func SetSentPath(path string)                       { redact.SetSentPath(path) }
++func FlushSent()                                    { redact.FlushSent() }
 +func Value(p string) (string, bool)                 { return redact.Value(p) }
 +func Hint(kind, v string) (string, int)             { return redact.Hint(kind, v) }
 +func Mask(s string, o Options) (string, int)        { return redact.Mask(s, o) }
@@ -55,4 +57,3 @@ index 0000000..c7e8c91
 +func SecretHeader(name string) bool                 { return redact.SecretHeader(name) }
 +func ScrubJSON(body []byte) []byte                  { return redact.ScrubJSON(body) }
 +func CategoriesList() []Category                    { return redact.Categories }
-+

@@ -168,6 +168,95 @@ func TestEngineKeyPathPersistenceAcrossRestarts(t *testing.T) {
 	}
 }
 
+func TestEngineSentMemoSubprocess(t *testing.T) {
+	keyPath := os.Getenv("CPA_TEST_SENT_KEY_PATH")
+	phase := os.Getenv("CPA_TEST_SENT_PHASE")
+	if keyPath == "" || phase == "" {
+		return
+	}
+	eng := New(&config.Config{
+		KeyPath: keyPath,
+	})
+	defer eng.Close()
+
+	const secret = "Wm6cacheCc29qy"
+	sys := "You are an agent. Staging deploys with " + secret + " for now."
+	buildBody := func(outs []string) []byte {
+		var turns []string
+		for i, out := range outs {
+			id := fmt.Sprintf("t%d", i)
+			turns = append(turns,
+				`{"role":"assistant","content":[{"type":"tool_use","id":"`+id+`","name":"bash","input":{"cmd":"cat .env"}}]}`,
+				`{"role":"user","content":[{"type":"tool_result","tool_use_id":"`+id+`","content":"`+out+`"}]}`,
+			)
+		}
+		return []byte(`{"model":"claude-test","messages":[{"role":"user","content":"read it"},` + strings.Join(turns, ",") + `],"system":"` + sys + `"}`)
+	}
+
+	switch phase {
+	case "before":
+		_, err := eng.MaskJSON("claude-test", buildBody([]string{"PORT=8080"}))
+		if err != nil {
+			t.Fatalf("turn 1: %v", err)
+		}
+		out, err := eng.MaskJSON("claude-test", buildBody([]string{"PORT=8080", "DB_PASSWORD=" + secret}))
+		if err != nil {
+			t.Fatalf("turn 2: %v", err)
+		}
+		fmt.Printf("BODY=%s\n", out)
+	case "after":
+		out, err := eng.MaskJSON("claude-test", buildBody([]string{"PORT=8080", "DB_PASSWORD=" + secret, "PORT=8081"}))
+		if err != nil {
+			t.Fatalf("turn 3: %v", err)
+		}
+		fmt.Printf("BODY=%s\n", out)
+	default:
+		t.Fatalf("unknown phase %q", phase)
+	}
+}
+
+func TestEngineSentMemoPreservesPromptPrefixAcrossRestarts(t *testing.T) {
+	keyPath := filepath.Join(t.TempDir(), "nested", "reductant.key")
+	runPhase := func(phase string) string {
+		cmd := exec.Command(os.Args[0], "-test.run=^TestEngineSentMemoSubprocess$")
+		cmd.Env = append(os.Environ(),
+			"CPA_TEST_SENT_KEY_PATH="+keyPath,
+			"CPA_TEST_SENT_PHASE="+phase,
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("subprocess phase %s failed: %v\n%s", phase, err, out)
+		}
+		for _, line := range strings.Split(string(out), "\n") {
+			if strings.HasPrefix(line, "BODY=") {
+				return strings.TrimPrefix(line, "BODY=")
+			}
+		}
+		t.Fatalf("missing BODY= output for phase %s:\n%s", phase, out)
+		return ""
+	}
+
+	before := runPhase("before")
+	sentPath := sentPathForKeyPath(keyPath)
+	fi, err := os.Stat(sentPath)
+	if err != nil || fi.Size() == 0 {
+		t.Fatalf("expected non-empty sent memo file at %s, err=%v size=%v", sentPath, err, fi)
+	}
+
+	after := runPhase("after")
+	beforeSysIdx := strings.Index(before, `],"system"`)
+	afterSysIdx := strings.Index(after, `],"system"`)
+	if beforeSysIdx < 0 || afterSysIdx < 0 {
+		t.Fatalf("missing system suffix in bodies:\nbefore=%s\nafter=%s", before, after)
+	}
+	if before[beforeSysIdx:] != after[afterSysIdx:] {
+		t.Fatalf("system prompt changed across restart:\nbefore=%s\nafter=%s", before[beforeSysIdx:], after[afterSysIdx:])
+	}
+	if !strings.HasPrefix(after, before[:beforeSysIdx]) {
+		t.Fatalf("message prefix changed across restart:\nbefore=%s\nafter=%s", before[:beforeSysIdx], after)
+	}
+}
+
 func TestEngineTelemetryRestoreEventsAndKeyPathLock(t *testing.T) {
 	keyPath := filepath.Join(t.TempDir(), "reductant.key")
 	secret := "sk-ant-api03-telemetrysecretvalue123456"

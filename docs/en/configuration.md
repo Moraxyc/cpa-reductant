@@ -99,7 +99,7 @@ Every entry whose `models`, `exclude_models`, and `protocols` match the request 
 
 ### Keys, Tenant Isolation, and Alerts
 
-- `key_path` (or `CPA_REDUCTANT_KEY_PATH`) persists the 32-byte HMAC key so placeholders from prior turns still restore after a restart. Without it, a fresh key is generated on each start. Once the first redaction runs, changing `key_path` requires a CPA restart; hot-reload will not swap it.
+- `key_path` (or `CPA_REDUCTANT_KEY_PATH`) persists the 32-byte HMAC key so placeholders from prior turns still restore after a restart, and also persists a companion `<key_path>.sent` memo (keyed hashes and byte spans only, no plaintext) so resumed conversations keep their masked prompt-cache prefix across restarts. Without it, a fresh key is generated on each start and the sent memo stays in memory. Once the first redaction runs, changing `key_path` requires a CPA restart; hot-reload will not swap it.
 - `scope_isolation` tracks emitted placeholders per CPA `CallerScope` in an LRU/TTL table (`scope_ttl_seconds`, default `86400`). A response or SSE stream only restores placeholders created under the same scope.
 - `alerts` posts sanitized `FilterEvent` JSON (no plaintext) to `alerts.webhook_url` from a bounded async queue. Slow or failing webhooks drop excess events rather than blocking requests.
 
