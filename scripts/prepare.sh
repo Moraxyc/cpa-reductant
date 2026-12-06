@@ -3,7 +3,7 @@ set -euo pipefail
 
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 target="$root/.cache/magpie"
-lockfile="$root/flake.lock"
+sources_file="$root/sources.json"
 
 mkdir -p "$root/.cache"
 
@@ -13,16 +13,21 @@ if [[ -n ${MAGPIE_PATCHED_SRC:-} && -d $MAGPIE_PATCHED_SRC ]]; then
   exit 0
 fi
 
-magpie_rev=$(
+read_source_field() {
+  local field=$1
   if command -v jq >/dev/null 2>&1; then
-    jq -er '.nodes.magpie.locked.rev' "$lockfile"
+    jq -er --arg f "$field" '.magpie[$f]' "$sources_file"
   else
-    sed -n '/"magpie": {/,/"original":/ { /"rev":/ { s/.*"rev": "\([^"]*\)".*/\1/p; q; } }' "$lockfile"
+    sed -n '/"magpie": {/,/}/ { /"'"$field"'":/ { s/.*"'"$field"'": "\([^"]*\)".*/\1/p; q; } }' "$sources_file"
   fi
-)
+}
 
-if [[ -z $magpie_rev ]]; then
-  echo "failed to read magpie locked rev from $lockfile" >&2
+magpie_owner=$(read_source_field owner)
+magpie_repo=$(read_source_field repo)
+magpie_rev=$(read_source_field rev)
+
+if [[ -z $magpie_owner || -z $magpie_repo || -z $magpie_rev ]]; then
+  echo "failed to read magpie source metadata from $sources_file" >&2
   exit 1
 fi
 
@@ -37,7 +42,7 @@ if [[ -n ${MAGPIE_SOURCE_CACHE:-} && -d $MAGPIE_SOURCE_CACHE ]]; then
   cp -R "$MAGPIE_SOURCE_CACHE" "$work/magpie"
 else
   mkdir -p "$work/magpie"
-  curl -fsSL --retry 2 "https://codeload.github.com/yetone/magpie/tar.gz/$magpie_rev" |
+  curl -fsSL --retry 2 "https://codeload.github.com/$magpie_owner/$magpie_repo/tar.gz/$magpie_rev" |
     tar -xz --strip-components=1 -C "$work/magpie"
 fi
 

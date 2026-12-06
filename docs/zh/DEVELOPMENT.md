@@ -6,7 +6,7 @@
 
 `cpa-reductant` 编译为 Go C-ABI 动态库（`-buildmode=c-shared`）供 CLIProxyAPI 加载：
 
-- `patches/magpie/` — 面向 `flake.lock` 锁定版本的 `yetone/magpie` 补丁（`0001-expose-redact.patch`、`0002-expose-guard.patch`），将内部包导出为 `pkg/redact` 与 `pkg/guard` 放到 `.cache/magpie/`（由 `go.mod` 的 `replace` 引入）。
+- `patches/magpie/` — 面向 `sources.json` 锁定版本的 `yetone/magpie` 补丁（`0001-expose-redact.patch`、`0002-expose-guard.patch`），将内部包导出为 `pkg/redact` 与 `pkg/guard` 放到 `.cache/magpie/`（由 `go.mod` 的 `replace` 引入）。
 - `cmd/plugin/` — CPA C-ABI 桥接（`abi.h`、`abi.c`）与 `c-shared` 入口（`main.go`）。
 - `internal/config/` — YAML 解析、校验、策略合并与模型/协议路由。
 - `internal/engine/` — 脱敏/还原调度、本地与 HTTP PII 推理缓存、`CallerScope` 隔离、Webhook 告警、Prometheus 指标、权重下载与调试抓包。
@@ -59,7 +59,7 @@ nix build .#portable-windows-arm64
 bash scripts/build.sh
 ```
 
-`build.sh` 调用 `scripts/prepare.sh` 按 `flake.lock` 拉取并 patch `.cache/magpie`，把 `VERSION` 注入 `internal/config.Version`，生成 `dist/cpa-reductant.so`。
+`build.sh` 调用 `scripts/prepare.sh` 按 `sources.json` 拉取并 patch `.cache/magpie`，把 `VERSION` 注入 `internal/config.Version`，生成 `dist/cpa-reductant.so`。
 
 手动分步构建：
 
@@ -95,10 +95,7 @@ CPA_BIN=/path/to/cliproxyapi go test -v ./test/...
 
 ### 升级 Magpie（`yetone/magpie`）
 
-1. 更新 `flake.nix` 中 `inputs.magpie.url` 的 tag，刷新锁文件：
-   ```sh
-   nix flake lock --update-input magpie
-   ```
+1. 更新 `sources.json` 中的 `magpie`（`version`、`rev`、`hash`）。
 2. 删除旧 `.cache/magpie` 后执行 `bash scripts/prepare.sh`。如补丁冲突，在对应 tag 下解决后用 `git diff` 重新生成 `.patch`。
 3. 检查上游 `internal/redact`（`Options`、`Categories`）与 `internal/pii/guard`（`PinnedFiles` / revision）的新导出，同步到 `internal/config/` 与 `internal/engine/`。
 4. 如 `go.mod`/`go.sum` 变动，更新 `nix/package.nix` 中的 `vendorHash`，运行 `nix flake check --print-build-logs`。
@@ -115,4 +112,4 @@ CPA_BIN=/path/to/cliproxyapi go test -v ./test/...
    go mod tidy
    ```
 3. 核对上游 `sdk/translator`、`internal/constant` 的协议变更（同步到 `internal/config/config.go` 和 `internal/adapter/cpa.go`），以及 `sdk/pluginabi`、`sdk/pluginapi`、`sdk/cliproxy/executor` 的 ABI 或 metadata 变动。
-4. 同步 `dev/flake.nix` 中的 `inputs.cliproxyapi.url` 与 `dev/flake-module.nix` 中的 `version` / `vendorHash`，更新锁文件（`nix flake lock ./dev`）使 dev shell 与冒烟测试使用新版 `cliproxyapi`；同时更新 `nix/package.nix` 中的 `vendorHash`（如 `nixpkgs` 已同步亦可 `nix flake lock --update-input nixpkgs`），再跑 `nix flake check --print-build-logs`。
+4. 更新 `sources.json` 中的 `cliproxyapi`（`version`、`rev`、`hash`、`vendorHash`），使 dev shell 与冒烟测试使用新版 `cliproxyapi`；同时更新 `nix/package.nix` 中的 `vendorHash`（如 `nixpkgs` 已同步亦可 `nix flake lock --update-input nixpkgs`），再跑 `nix flake check --print-build-logs`。

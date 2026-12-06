@@ -6,7 +6,7 @@
 
 `cpa-reductant` builds as a Go C-ABI shared library (`-buildmode=c-shared`) loaded by CLIProxyAPI:
 
-- `patches/magpie/` — patches (`0001-expose-redact.patch`, `0002-expose-guard.patch`) applied to the `yetone/magpie` commit pinned in `flake.lock` to expose `pkg/redact` and `pkg/guard` under `.cache/magpie/` (wired via `replace` in `go.mod`).
+- `patches/magpie/` — patches (`0001-expose-redact.patch`, `0002-expose-guard.patch`) applied to the `yetone/magpie` commit pinned in `sources.json` to expose `pkg/redact` and `pkg/guard` under `.cache/magpie/` (wired via `replace` in `go.mod`).
 - `cmd/plugin/` — CPA C-ABI bridge (`abi.h`, `abi.c`) and `c-shared` entry point (`main.go`).
 - `internal/config/` — YAML parsing, validation, policy merging, and model/protocol routing.
 - `internal/engine/` — redaction/restoration orchestrator, local/HTTP PII inference scheduling and caching, `CallerScope` isolation, webhook alerts, Prometheus metrics, weight downloader, and debug capture.
@@ -59,7 +59,7 @@ Requires Go `1.26.10+`, a C compiler (`gcc`/`clang`), `curl`, `tar`, and `git` (
 bash scripts/build.sh
 ```
 
-`build.sh` runs `scripts/prepare.sh` (fetching the Magpie commit from `flake.lock` and applying `patches/magpie/*.patch`), injects `VERSION` into `internal/config.Version`, and writes `dist/cpa-reductant.so`.
+`build.sh` runs `scripts/prepare.sh` (fetching the Magpie commit from `sources.json` and applying `patches/magpie/*.patch`), injects `VERSION` into `internal/config.Version`, and writes `dist/cpa-reductant.so`.
 
 Manual build:
 
@@ -95,10 +95,7 @@ Set `CPA_PLUGIN_PATH` to reuse an already-built shared library in `test/smoke_te
 
 ### Upgrading Magpie (`yetone/magpie`)
 
-1. Bump the tag in `inputs.magpie.url` (`flake.nix`) and run:
-   ```sh
-   nix flake lock --update-input magpie
-   ```
+1. Update `magpie` (`version`, `rev`, `hash`) in `sources.json`.
 2. Run `bash scripts/prepare.sh` (remove the old `.cache/magpie` first). If patches conflict, resolve against the target tag and regenerate the `.patch` files with `git diff`.
 3. Check upstream `internal/redact` (`Options`, `Categories`) and `internal/pii/guard` (`PinnedFiles` / revision) for new exports to wire into `internal/config/` and `internal/engine/`.
 4. If `go.mod`/`go.sum` changed, update `vendorHash` in `nix/package.nix`, then run `nix flake check --print-build-logs`.
@@ -115,4 +112,4 @@ Set `CPA_PLUGIN_PATH` to reuse an already-built shared library in `test/smoke_te
    go mod tidy
    ```
 3. Check upstream `sdk/translator` and `internal/constant` for protocol changes (`supportedProtocols` in `internal/config/config.go` and `internal/adapter/cpa.go`), and check `sdk/pluginabi`, `sdk/pluginapi`, and `sdk/cliproxy/executor` for ABI or metadata changes.
-4. Update `inputs.cliproxyapi.url` in `dev/flake.nix` and `version` / `vendorHash` in `dev/flake-module.nix`, refresh `dev/flake.lock` (`nix flake lock ./dev`) so the dev shell and smoke checks use the new `cliproxyapi`; update `vendorHash` in `nix/package.nix` (and optionally `nix flake lock --update-input nixpkgs` when `nixpkgs` catches up), then run `nix flake check --print-build-logs`.
+4. Update `cliproxyapi` (`version`, `rev`, `hash`, `vendorHash`) in `sources.json` so the dev shell and smoke checks use the new `cliproxyapi`; update `vendorHash` in `nix/package.nix` (and optionally `nix flake lock --update-input nixpkgs` when `nixpkgs` catches up), then run `nix flake check --print-build-logs`.

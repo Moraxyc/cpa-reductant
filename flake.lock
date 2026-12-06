@@ -20,23 +20,6 @@
         "type": "github"
       }
     },
-    "magpie": {
-      "flake": false,
-      "locked": {
-        "lastModified": 1796575670,
-        "narHash": "sha256-24eUGtC6NtIi4Nj4elBllOHdmWNr8mLMD27PVoeTZYo=",
-        "owner": "yetone",
-        "repo": "magpie",
-        "rev": "dd466e33be0a7097e6557bf89687497d503ef4e0",
-        "type": "github"
-      },
-      "original": {
-        "owner": "yetone",
-        "ref": "v0.1.5849",
-        "repo": "magpie",
-        "type": "github"
-      }
-    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1795911899,
@@ -56,7 +39,6 @@
     "root": {
       "inputs": {
         "flake-parts": "flake-parts",
-        "magpie": "magpie",
         "nixpkgs": "nixpkgs",
         "systems": "systems"
       }

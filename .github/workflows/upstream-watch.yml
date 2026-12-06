@@ -40,7 +40,7 @@ jobs:
           mkdir -p .watch
 
           # --- 1. Magpie ---
-          magpie_current=$(jq -er '.nodes.magpie.original.ref // .nodes.magpie.locked.rev' flake.lock)
+          magpie_current=$(jq -er '"v" + .magpie.version' sources.json)
           magpie_latest=$(
             gh api repos/yetone/magpie/releases/latest --jq '.tag_name' 2>/dev/null ||
               gh api 'repos/yetone/magpie/tags?per_page=1' --jq '.[0].name'

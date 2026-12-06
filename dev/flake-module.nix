@@ -7,11 +7,18 @@
   perSystem =
     { config, pkgs, ... }:
     let
+      sources = builtins.fromJSON (builtins.readFile ../sources.json);
       cliproxyapi = pkgs.cliproxyapi.overrideAttrs (
         _finalAttrs: _prevAttrs: {
-          version = "8.1.17";
-          src = inputs.cliproxyapi;
-          vendorHash = "sha256-WUbMD30d1CU1KWFey8dIG0K/lO4TCObiuDJowITRwk8=";
+          inherit (sources.cliproxyapi) version vendorHash;
+          src = pkgs.fetchFromGitHub {
+            inherit (sources.cliproxyapi)
+              owner
+              repo
+              rev
+              hash
+              ;
+          };
         }
       );
     in

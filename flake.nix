@@ -15,14 +15,13 @@
       url = "github:hercules-ci/flake-parts";
       inputs.nixpkgs-lib.follows = "nixpkgs";
     };
-    magpie = {
-      url = "github:yetone/magpie/v0.1.5849";
-      flake = false;
-    };
   };
 
   outputs =
     inputs@{ flake-parts, ... }:
+    let
+      sources = builtins.fromJSON (builtins.readFile ./sources.json);
+    in
     flake-parts.lib.mkFlake { inherit inputs; } {
       imports = [
         inputs.flake-parts.flakeModules.easyOverlay
@@ -56,7 +55,14 @@
               (_final: prev: {
                 magpie-patched = prev.applyPatches {
                   name = "magpie-patched";
-                  src = inputs.magpie;
+                  src = prev.fetchFromGitHub {
+                    inherit (sources.magpie)
+                      owner
+                      repo
+                      rev
+                      hash
+                      ;
+                  };
                   patches = [
                     ./patches/magpie/0001-expose-redact.patch
                     ./patches/magpie/0002-expose-guard.patch
