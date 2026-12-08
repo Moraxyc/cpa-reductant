@@ -269,6 +269,7 @@ func TestGuardLoadSyntheticONNXEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatalf("guard.Load(synthetic): %v", err)
 	}
+	defer m.Close()
 	spans := m.Find("Hello Alice Smith from Beijing")
 	_ = spans // Synthetic zero weights produce low/uniform logits; verifying Load+Find runs end-to-end without error.
 }
@@ -603,6 +604,7 @@ func BenchmarkGuardRealBERTForward4KB(b *testing.B) {
 	if err != nil {
 		b.Fatalf("guard.Load(synthetic): %v", err)
 	}
+	defer m.Close()
 	// Repeat a known vocab token so 510 tokens = 1 full BERT window and 1200 tokens = 3 windows (~4 KB).
 	oneWindow := strings.Repeat("tok ", 500)
 	threeWindows := strings.Repeat("tok ", 1200)
@@ -1190,5 +1192,283 @@ func TestDiskCacheCodecAndLabelSharing(t *testing.T) {
 	}
 	if _, err := decodeDiskCache(encoded[:len(encoded)-1]); err == nil {
 		t.Fatal("expected error for truncated cache")
+	}
+}
+
+type closingSpanFinder struct {
+	fn      func(text string) []guard.Span
+	onClose func()
+	closes  atomic.Int32
+}
+
+func (f *closingSpanFinder) Find(text string) []guard.Span {
+	if f.fn != nil {
+		return f.fn(text)
+	}
+	return nil
+}
+
+func (f *closingSpanFinder) Close() {
+	f.closes.Add(1)
+	if f.onClose != nil {
+		f.onClose()
+	}
+}
+
+func TestModelLifecycleClosesEvictedAndRacedInstances(t *testing.T) {
+	dir1 := writeMarkerModelDir(t)
+	dir2 := writeMarkerModelDir(t)
+
+	aliceSpans := func(text string) []guard.Span {
+		if idx := strings.Index(text, "Alice Smith"); idx >= 0 {
+			return []guard.Span{{Start: idx, End: idx + len("Alice Smith"), Label: "private_person", Score: 0.95}}
+		}
+		return nil
+	}
+
+	eng := New(&config.Config{
+		Model: config.ModelConfig{
+			Enabled:  true,
+			Dir:      dir1,
+			MinScore: 0.75,
+			Strict:   true,
+		},
+	})
+
+	var totalCloses atomic.Int32
+	var instancesMu sync.Mutex
+	var instances []*closingSpanFinder
+	newFinder := func() *closingSpanFinder {
+		f := &closingSpanFinder{
+			fn: aliceSpans,
+			onClose: func() {
+				totalCloses.Add(1)
+				// Acquire r.mu via ModelStatus to verify Close() never runs with r.mu held.
+				_ = eng.ModelStatus()
+			},
+		}
+		instancesMu.Lock()
+		instances = append(instances, f)
+		instancesMu.Unlock()
+		return f
+	}
+
+	eng.model.loader = func(string) (spanFinder, error) {
+		return newFinder(), nil
+	}
+
+	maskMsg := func(tag string) ([]byte, error) {
+		req := []byte(fmt.Sprintf(`{"messages":[{"role":"user","content":"%s Alice Smith"}]}`, tag))
+		return eng.MaskJSON("claude", req)
+	}
+
+	// 1. Initial load and non-evicting reconfigure keep the instance open.
+	if out, err := maskMsg("turn-1"); err != nil || strings.Contains(string(out), "Alice Smith") {
+		t.Fatalf("turn-1 MaskJSON: out=%s err=%v", out, err)
+	}
+	if totalCloses.Load() != 0 || !eng.ModelStatus().Loaded {
+		t.Fatalf("expected initial model loaded with 0 closes, closes=%d status=%+v", totalCloses.Load(), eng.ModelStatus())
+	}
+
+	eng.Update(&config.Config{
+		Model: config.ModelConfig{
+			Enabled:  true,
+			Dir:      dir1,
+			MinScore: 0.80,
+			Strict:   true,
+		},
+	})
+	if totalCloses.Load() != 0 || !eng.ModelStatus().Loaded {
+		t.Fatalf("non-evicting update should preserve model: closes=%d", totalCloses.Load())
+	}
+
+	// 2. Directory change, backend change, and disable each close the evicted model once.
+	eng.Update(&config.Config{
+		Model: config.ModelConfig{
+			Enabled: true,
+			Dir:     dir2,
+			Strict:  true,
+		},
+	})
+	if totalCloses.Load() != 1 || instances[0].closes.Load() != 1 {
+		t.Fatalf("expected dir1 model closed once on dir switch, got total=%d first=%d", totalCloses.Load(), instances[0].closes.Load())
+	}
+	if _, err := maskMsg("turn-2"); err != nil {
+		t.Fatalf("turn-2 MaskJSON: %v", err)
+	}
+
+	// Direct HTTP swap in ensureModel also closes any prior loaded spanFinder.
+	eng.model.mu.Lock()
+	eng.model.cfg = config.ModelConfig{
+		Enabled:  true,
+		Provider: config.ModelProviderHTTP,
+		Endpoint: "http://127.0.0.1:1/ner",
+	}
+	eng.model.mu.Unlock()
+	if _, err := eng.model.ensureModel(eng.model.cfg); err != nil {
+		t.Fatalf("ensureModel(http): %v", err)
+	}
+	if totalCloses.Load() != 2 || instances[1].closes.Load() != 1 {
+		t.Fatalf("expected dir2 model closed on HTTP replacement, got total=%d second=%d", totalCloses.Load(), instances[1].closes.Load())
+	}
+
+	// Reload local dir1, then disable via Update and verify Close via Engine.Close.
+	eng.Update(&config.Config{
+		Model: config.ModelConfig{
+			Enabled: true,
+			Dir:     dir1,
+			Strict:  true,
+		},
+	})
+	if _, err := maskMsg("turn-3"); err != nil {
+		t.Fatalf("turn-3 MaskJSON: %v", err)
+	}
+	eng.Update(&config.Config{
+		Model: config.ModelConfig{
+			Enabled: false,
+			Dir:     dir1,
+		},
+	})
+	if totalCloses.Load() != 3 || instances[2].closes.Load() != 1 || eng.ModelStatus().Loaded {
+		t.Fatalf("expected model closed on disable, total=%d third=%d", totalCloses.Load(), instances[2].closes.Load())
+	}
+
+	eng.Update(&config.Config{
+		Model: config.ModelConfig{
+			Enabled: true,
+			Dir:     dir1,
+			Strict:  true,
+		},
+	})
+	if _, err := maskMsg("turn-4"); err != nil {
+		t.Fatalf("turn-4 MaskJSON: %v", err)
+	}
+	eng.Close()
+	eng.Close()
+	if totalCloses.Load() != 4 || instances[3].closes.Load() != 1 {
+		t.Fatalf("expected Engine.Close to close active model exactly once, total=%d fourth=%d", totalCloses.Load(), instances[3].closes.Load())
+	}
+
+	// 3. Concurrent cold-start loads deduplicate and close the duplicate loser.
+	engRace := New(&config.Config{
+		Model: config.ModelConfig{
+			Enabled: true,
+			Dir:     dir1,
+			Strict:  true,
+		},
+	})
+	defer engRace.Close()
+
+	var raceLoads, raceCloses atomic.Int32
+	bothEntered := make(chan struct{})
+	releaseRace := make(chan struct{})
+	var entered atomic.Int32
+	engRace.model.loader = func(string) (spanFinder, error) {
+		raceLoads.Add(1)
+		if entered.Add(1) == 2 {
+			close(bothEntered)
+		}
+		<-releaseRace
+		return &closingSpanFinder{
+			fn: aliceSpans,
+			onClose: func() {
+				raceCloses.Add(1)
+				_ = engRace.ModelStatus()
+			},
+		}, nil
+	}
+
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i := range 2 {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			req := []byte(fmt.Sprintf(`{"messages":[{"role":"user","content":"concurrent-%d Alice Smith"}]}`, idx))
+			out, err := engRace.MaskJSON("claude", req)
+			if err == nil && strings.Contains(string(out), "Alice Smith") {
+				err = fmt.Errorf("Alice Smith unmasked: %s", out)
+			}
+			errs[idx] = err
+		}(i)
+	}
+	select {
+	case <-bothEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for concurrent cold-start loaders")
+	}
+	close(releaseRace)
+	wg.Wait()
+	for i, err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent caller %d failed: %v", i, err)
+		}
+	}
+	if raceLoads.Load() != 2 || raceCloses.Load() != 1 {
+		t.Fatalf("expected 2 concurrent loads and 1 immediate duplicate close, got loads=%d closes=%d", raceLoads.Load(), raceCloses.Load())
+	}
+	engRace.Close()
+	if raceCloses.Load() != 2 {
+		t.Fatalf("expected kept winner closed on shutdown, got closes=%d", raceCloses.Load())
+	}
+
+	// 4. Load finishing after concurrent disable or Close() immediately closes the stale instance.
+	for _, action := range []string{"disable", "close"} {
+		t.Run("stale_inflight_load_on_"+action, func(t *testing.T) {
+			engStale := New(&config.Config{
+				Model: config.ModelConfig{
+					Enabled: true,
+					Dir:     dir1,
+					Strict:  true,
+				},
+			})
+			defer engStale.Close()
+
+			loadStarted := make(chan struct{})
+			releaseLoad := make(chan struct{})
+			var staleCloses atomic.Int32
+			engStale.model.loader = func(string) (spanFinder, error) {
+				close(loadStarted)
+				<-releaseLoad
+				return &closingSpanFinder{
+					fn: aliceSpans,
+					onClose: func() {
+						staleCloses.Add(1)
+						_ = engStale.ModelStatus()
+					},
+				}, nil
+			}
+
+			errCh := make(chan error, 1)
+			go func() {
+				_, err := engStale.MaskJSON("claude", []byte(`{"messages":[{"role":"user","content":"stale Alice Smith"}]}`))
+				errCh <- err
+			}()
+
+			select {
+			case <-loadStarted:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for loader start")
+			}
+
+			if action == "disable" {
+				engStale.Update(&config.Config{
+					Model: config.ModelConfig{
+						Enabled: false,
+						Dir:     dir1,
+					},
+				})
+			} else {
+				engStale.Close()
+			}
+			close(releaseLoad)
+
+			if err := <-errCh; !errors.Is(err, ErrModelUnavailable) {
+				t.Fatalf("expected ErrModelUnavailable after concurrent %s, got %v", action, err)
+			}
+			if staleCloses.Load() != 1 || engStale.ModelStatus().Loaded {
+				t.Fatalf("expected stale loaded model closed immediately (closes=%d, loaded=%v)", staleCloses.Load(), engStale.ModelStatus().Loaded)
+			}
+		})
 	}
 }

@@ -42,7 +42,20 @@ type backendReporter interface {
 	Backend() (via, device string, err error)
 }
 
-var _ backendReporter = (*guard.Model)(nil)
+type spanFinderCloser interface {
+	Close()
+}
+
+var (
+	_ backendReporter  = (*guard.Model)(nil)
+	_ spanFinderCloser = (*guard.Model)(nil)
+)
+
+func closeSpanFinder(m spanFinder) {
+	if c, ok := m.(spanFinderCloser); ok {
+		c.Close()
+	}
+}
 
 // ModelStatus exposes runtime observability for the local PII model.
 type ModelStatus struct {
@@ -108,6 +121,7 @@ func mapGuardLabel(label string) string {
 type modelRunner struct {
 	mu            sync.Mutex
 	cfg           config.ModelConfig
+	closed        bool
 	loader        func(dir string) (spanFinder, error)
 	loaded        spanFinder
 	loadedDir     string
@@ -192,6 +206,7 @@ func (r *modelRunner) logf(level, msg string, fields map[string]any) {
 
 func (r *modelRunner) Configure(cfg config.ModelConfig) {
 	r.mu.Lock()
+	r.closed = false
 	prevDir := r.cfg.EffectiveDir()
 	prevMirror := r.cfg.Mirror
 	prevProvider := r.cfg.EffectiveProvider()
@@ -204,7 +219,9 @@ func (r *modelRunner) Configure(cfg config.ModelConfig) {
 		prevEndpoint != strings.TrimSpace(cfg.Endpoint) ||
 		prevFormat != cfg.EffectiveFormat() ||
 		prevLang != cfg.EffectiveLanguage()
+	var evicted spanFinder
 	if !cfg.Enabled || dirChanged || backendChanged {
+		evicted = r.loaded
 		r.loaded = nil
 		r.loadedDir = ""
 		r.loadedGen = ""
@@ -219,6 +236,7 @@ func (r *modelRunner) Configure(cfg config.ModelConfig) {
 	r.cfg = cfg
 	r.mu.Unlock()
 
+	closeSpanFinder(evicted)
 	if !cfg.Enabled || dirChanged || backendChanged || prevMirror != cfg.Mirror {
 		r.weights.Reset()
 	}
@@ -245,6 +263,8 @@ func (r *modelRunner) Close() {
 
 	r.mu.Lock()
 	dir := r.cfg.EffectiveDir()
+	evicted := r.loaded
+	r.closed = true
 	r.loaded = nil
 	r.loadedDir = ""
 	r.loadedGen = ""
@@ -254,6 +274,7 @@ func (r *modelRunner) Close() {
 	r.behindAt.Store(0)
 	r.mu.Unlock()
 
+	closeSpanFinder(evicted)
 	r.disk.flush(dir, r.cache)
 }
 
@@ -453,22 +474,38 @@ func (r *modelRunner) ensureModel(cfg config.ModelConfig) (spanFinder, error) {
 		}
 		key := "http|" + endpoint + "|" + cfg.EffectiveFormat() + "|" + cfg.EffectiveLanguage()
 		r.mu.Lock()
+		if r.closed {
+			r.mu.Unlock()
+			return nil, ErrModelUnavailable
+		}
 		if r.loaded != nil && r.loadedDir == key {
 			m := r.loaded
 			r.mu.Unlock()
 			return m, nil
 		}
+		rKey := "http|" + strings.TrimSpace(r.cfg.Endpoint) + "|" + r.cfg.EffectiveFormat() + "|" + r.cfg.EffectiveLanguage()
 		finder := newHTTPNERFinder(cfg)
+		if !r.cfg.Enabled || !r.cfg.IsRemoteHTTP() || rKey != key {
+			r.mu.Unlock()
+			return finder, nil
+		}
+		evicted := r.loaded
 		r.loaded = finder
 		r.loadedDir = key
+		r.loadedGen = ""
 		r.lastErr = nil
 		r.fails = 0
 		r.retryAt = time.Time{}
 		r.mu.Unlock()
+		closeSpanFinder(evicted)
 		return finder, nil
 	}
 	dir := cfg.EffectiveDir()
 	r.mu.Lock()
+	if r.closed || !r.cfg.Enabled || r.cfg.IsRemoteHTTP() || r.cfg.EffectiveDir() != dir {
+		r.mu.Unlock()
+		return nil, ErrModelUnavailable
+	}
 	if r.loaded != nil && r.loadedDir == dir {
 		m := r.loaded
 		r.mu.Unlock()
@@ -495,22 +532,38 @@ func (r *modelRunner) ensureModel(cfg config.ModelConfig) (spanFinder, error) {
 	m, err := loadSafe(loader, loadDir)
 
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	if err != nil {
-		r.fails++
-		r.lastErr = fmt.Errorf("%w: %v", ErrModelUnavailable, err)
-		r.retryAt = time.Now().Add(retryBackoff(r.fails))
-		return nil, r.lastErr
+		if !r.closed && r.cfg.Enabled && !r.cfg.IsRemoteHTTP() && r.cfg.EffectiveDir() == dir {
+			r.fails++
+			r.lastErr = fmt.Errorf("%w: %v", ErrModelUnavailable, err)
+			r.retryAt = time.Now().Add(retryBackoff(r.fails))
+			err = r.lastErr
+		} else {
+			err = fmt.Errorf("%w: %v", ErrModelUnavailable, err)
+		}
+		r.mu.Unlock()
+		return nil, err
 	}
-	if !r.cfg.Enabled || r.cfg.EffectiveDir() != dir {
+	if r.closed || !r.cfg.Enabled || r.cfg.IsRemoteHTTP() || r.cfg.EffectiveDir() != dir {
+		r.mu.Unlock()
+		closeSpanFinder(m)
 		return nil, ErrModelUnavailable
 	}
+	if r.loaded != nil && r.loadedDir == dir {
+		existing := r.loaded
+		r.mu.Unlock()
+		closeSpanFinder(m)
+		return existing, nil
+	}
+	evicted := r.loaded
 	r.loaded = m
 	r.loadedDir = dir
 	r.loadedGen = r.localModelGeneration(cfg, loadDir)
 	r.lastErr = nil
 	r.fails = 0
 	r.retryAt = time.Time{}
+	r.mu.Unlock()
+	closeSpanFinder(evicted)
 	return m, nil
 }
 
