@@ -2,16 +2,16 @@
   "cliproxyapi": {
     "owner": "router-for-me",
     "repo": "CLIProxyAPI",
-    "version": "8.1.18",
-    "rev": "4b6f627dd4bd86c76248fd5f3e1fbbc01545bdc2",
-    "hash": "sha256-tJIN9I/qp3fmArPXpUT+ByvM1dP4X5kVJZ88310rrE0=",
+    "version": "8.1.19",
+    "rev": "44c9b4e06f50259502dde8ff106c9614b35180b4",
+    "hash": "sha256-bZmYTSiVqKXnG53gar99p5EtyQAfdJ7vHUiGBHC0I/s=",
     "vendorHash": "sha256-WUbMD30d1CU1KWFey8dIG0K/lO4TCObiuDJowITRwk8="
   },
   "magpie": {
     "owner": "yetone",
     "repo": "magpie",
-    "version": "0.1.5915",
-    "rev": "570cf7fa7c67a2b417a66ece56693cb851150c1b",
-    "hash": "sha256-Rh4z7PsEd3jIKyQLdzgcdk2UUay7Pg0BrqWDuwUpe/g="
+    "version": "0.1.6031",
+    "rev": "0eaad8684c0de0b2d6947075924986afb2756bbc",
+    "hash": "sha256-4nOiptrfRjWLe6S8FEEkHA2/ZLLgZLSd245K4/O7gm0="
   }
 }
