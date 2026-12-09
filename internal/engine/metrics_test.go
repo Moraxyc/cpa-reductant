@@ -35,6 +35,7 @@ func TestRenderPrometheusMetrics(t *testing.T) {
 		`cpa_reductant_protocol_requests_total{protocol="claude"} 1`,
 		`cpa_reductant_model_requests_total{model="claude-\"quoted\"\\model"} 1`,
 		`cpa_reductant_placeholders_restored_total 1`,
+		`cpa_reductant_placeholders_unresolved_total 0`,
 		`cpa_reductant_mask_latency_ms{stat="p95"}`,
 		`cpa_reductant_scope_blocked_restores_total 0`,
 		`cpa_reductant_alerts_total{outcome="sent"} 0`,

@@ -68,6 +68,7 @@ type DebugCaptureEntry struct {
 	ResponseBinary            bool                  `json:"response_binary,omitempty"`
 	ResponseContentType       string                `json:"response_content_type,omitempty"`
 	RestoredCount             int                   `json:"restored_count,omitempty"`
+	UnresolvedCount           int                   `json:"unresolved_count,omitempty"`
 	RestoredItems             []CaptureRestoredItem `json:"restored_items,omitempty"`
 	Error                     string                `json:"error,omitempty"`
 }

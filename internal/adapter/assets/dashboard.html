@@ -127,6 +127,7 @@
       <div class="kpi-meta">
         <span>JSON <strong>{{.Status.Stats.ResponsesRestored}}/{{.Status.Stats.ResponsesTotal}}</strong></span>
         <span>{{.T "kpi.streams"}} <strong>{{.Status.Stats.StreamsRestored}}/{{.Status.Stats.StreamsTotal}}</strong></span>
+        {{if gt .Status.Stats.PlaceholdersUnresolved 0}}<span style="color:var(--amber)">{{.T "kpi.unresolved"}} <strong>{{.Status.Stats.PlaceholdersUnresolved}}</strong></span>{{end}}
         {{if gt .Status.Stats.StreamsFailed 0}}<span style="color:var(--red)">{{.T "kpi.streams_failed"}} <strong>{{.Status.Stats.StreamsFailed}}</strong></span>{{end}}
       </div>
       <div class="kpi-meta">
@@ -320,8 +321,9 @@
                 </span>
                 {{end}}
               </div>
-              {{else if gt .RestoredCount 0}}
-              <span class="badge badge-green">{{$.Tf "events.restored" "count" .RestoredCount}}</span>
+              {{else if or (gt .RestoredCount 0) (gt .UnresolvedCount 0)}}
+              {{if gt .RestoredCount 0}}<span class="badge badge-green">{{$.Tf "events.restored" "count" .RestoredCount}}</span>{{end}}
+              {{if gt .UnresolvedCount 0}}<span class="badge badge-amber">{{$.Tf "events.unresolved" "count" .UnresolvedCount}}</span>{{end}}
               {{else if .Error}}
               <span style="color:var(--red)" class="mono">{{.Error}}</span>
               {{else}}

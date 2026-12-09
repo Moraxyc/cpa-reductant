@@ -116,13 +116,14 @@ func (p *Plugin) restoreStream(upstreamID, outputID, exitProtocol, model, callba
 	defer func() {
 		dur := time.Since(start)
 		put := writer.Put()
+		unresolved := writer.Unresolved()
 		p.engine.RecordStreamRestore(engine.RequestMeta{
 			Protocol:       exitProtocol,
 			Model:          model,
 			Stream:         true,
 			HostCallbackID: callbackID,
 			CaptureID:      captureID,
-		}, bytesOut, put, dur, streamErr)
+		}, bytesOut, put, unresolved, dur, streamErr)
 		if captureID != 0 {
 			upBytes, upTotal, upTrunc := upstreamCap.Snapshot()
 			resBytes, resTotal, resTrunc := restoredCap.Snapshot()
@@ -136,6 +137,7 @@ func (p *Plugin) restoreStream(upstreamID, outputID, exitProtocol, model, callba
 				resTotal,
 				resTrunc,
 				put,
+				unresolved,
 				dur,
 				streamErr,
 			)
@@ -220,6 +222,7 @@ func (p *Plugin) restoreStream(upstreamID, outputID, exitProtocol, model, callba
 				resTotal,
 				resTrunc,
 				writer.Put(),
+				writer.Unresolved(),
 				time.Since(start),
 			)
 			lastCaptureFlush = time.Now()

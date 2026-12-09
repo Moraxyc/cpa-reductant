@@ -564,6 +564,7 @@ body.embedded .auth-wrap{margin-top:12px}
       '<div class="card"><div class="kpi-label">' + textHTML('kpi.restore') + '</div><div class="kpi-val">' + restoredKpi + '</div>' +
       '<div class="kpi-meta"><span>JSON <strong>' + (s.responses_restored || 0) + '/' + (s.responses_total || 0) + '</strong></span>' +
       '<span>' + textHTML('kpi.streams') + ' <strong>' + (s.streams_restored || 0) + '/' + (s.streams_total || 0) + '</strong></span>' +
+      ((s.placeholders_unresolved || 0) > 0 ? '<span style="color:var(--amber)">' + textHTML('kpi.unresolved') + ' <strong>' + s.placeholders_unresolved + '</strong></span>' : '') +
       ((s.streams_failed || 0) > 0 ? '<span style="color:var(--red)">' + textHTML('kpi.streams_failed') + ' <strong>' + s.streams_failed + '</strong></span>' : '') + '</div>' +
       '<div class="kpi-meta"><span>' + textHTML('kpi.average') + ' <strong>' + fmtMS(rl.avg_ms) + '</strong></span><span>P95 <strong>' + fmtMS(rl.p95_ms) + '</strong></span></div></div>' +
 
@@ -613,8 +614,10 @@ body.embedded .auth-wrap{margin-top:12px}
             if(h.action && h.action !== 'mask') frag += '<span>(' + esc(actionLabel(h.action)) + ')</span>';
             return '<span class="hit-pill' + cls + '">' + frag + '</span>';
           }).join('') + '</div>';
-        } else if((ev.restored_count || 0) > 0){
-          detail = '<span class="badge badge-green">' + textHTML('events.restored', {count: ev.restored_count}) + '</span>';
+        } else if((ev.restored_count || 0) > 0 || (ev.unresolved_count || 0) > 0){
+          detail = '';
+          if((ev.restored_count || 0) > 0) detail += '<span class="badge badge-green">' + textHTML('events.restored', {count: ev.restored_count}) + '</span> ';
+          if((ev.unresolved_count || 0) > 0) detail += '<span class="badge badge-amber">' + textHTML('events.unresolved', {count: ev.unresolved_count}) + '</span>';
         } else if(ev.error){
           detail = '<span style="color:var(--red)" class="mono">' + esc(ev.error) + '</span>';
         } else {

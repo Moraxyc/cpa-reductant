@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -301,14 +302,14 @@ func TestEngineTelemetryRestoreEventsAndKeyPathLock(t *testing.T) {
 		Protocol: config.ProtocolOpenAI,
 		Model:    "gpt-test",
 		Stream:   true,
-	}, 128, map[string]int{"{{API_KEY_abcd1234}}": 2}, 5*1e6, nil)
+	}, 128, map[string]int{"{{API_KEY_abcd1234}}": 2}, 0, 5*1e6, nil)
 
 	eng.RecordStreamRestore(RequestMeta{
 		Protocol:       config.ProtocolOpenAI,
 		Model:          "gpt-test",
 		Stream:         true,
 		HostCallbackID: "cb-2",
-	}, 64, nil, 2*1e6, errors.New("upstream EOF"))
+	}, 64, nil, 0, 2*1e6, errors.New("upstream EOF"))
 
 	// Changing key_path after redaction started should report key_path_error and key_path_active=false.
 	eng.Update(&config.Config{
@@ -751,5 +752,141 @@ func TestEngineKeepsCopilotReasoningOpaqueAndSealedText(t *testing.T) {
 		if strings.Contains(masked, mustMask) {
 			t.Fatalf("expected %q to be masked, got %s", mustMask, masked)
 		}
+	}
+}
+
+func TestEnginePreviewJSONMatchesMaskJSONDataURLAndCopilotReasoning(t *testing.T) {
+	eng := New(&config.Config{
+		Rules: []config.RuleConfig{
+			{Kind: "SECRET", Regex: `prev-secret-[0-9]{4}`},
+		},
+	})
+	defer eng.Close()
+
+	opaque := "eyJ2IjoxLCJzaWciOiJwcmV2LXNlY3JldC0xMTExIn0="
+	imgDataURL := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+	sample := []byte(`{
+		"model": "gpt-5",
+		"messages": [
+			{"role": "user", "content": [
+				{"type": "image_url", "image_url": {"url": "` + imgDataURL + `"}},
+				{"type": "text", "text": "data: {\"email\":\"sse-leak@contoso.io\",\"key\":\"prev-secret-2222\"}"}
+			]},
+			{"role": "assistant", "reasoning_opaque": "` + opaque + `", "reasoning_text": "sealed prev-secret-3333", "content": "reply prev-secret-4444", "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "run", "arguments": "{\"reasoning_opaque\":\"prev-secret-5555\"}"}}]},
+			{"role": "assistant", "reasoning_text": "unsealed prev-secret-6666", "content": "ok"}
+		]
+	}`)
+
+	prev, err := eng.PreviewWithOptions(context.Background(), PreviewRequest{
+		Text: string(sample),
+		Mode: PreviewModeJSON,
+	})
+	if err != nil {
+		t.Fatalf("PreviewWithOptions json: %v", err)
+	}
+	for _, kept := range []string{imgDataURL, opaque, "sealed prev-secret-3333"} {
+		if !strings.Contains(prev.Masked, kept) {
+			t.Fatalf("expected %q to stay unmasked in preview, got %s", kept, prev.Masked)
+		}
+	}
+	for _, mustMask := range []string{"sse-leak@contoso.io", "prev-secret-2222", "prev-secret-4444", "prev-secret-5555", "prev-secret-6666"} {
+		if strings.Contains(prev.Masked, mustMask) {
+			t.Fatalf("expected %q to be masked in preview, got %s", mustMask, prev.Masked)
+		}
+	}
+	// Verify preview did not persist any placeholders in memory.
+	for _, h := range prev.Hits {
+		if h.Placeholder != "" {
+			if _, ok := redact.Value(h.Placeholder); ok {
+				t.Fatalf("preview unexpectedly persisted placeholder %s", h.Placeholder)
+			}
+		}
+	}
+
+	masked, err := eng.MaskJSON("preview-dataurl-parity", sample)
+	if err != nil {
+		t.Fatalf("MaskJSON: %v", err)
+	}
+	var prevObj, maskedObj any
+	if err := json.Unmarshal([]byte(prev.Masked), &prevObj); err != nil {
+		t.Fatalf("unmarshal preview: %v", err)
+	}
+	if err := json.Unmarshal(masked, &maskedObj); err != nil {
+		t.Fatalf("unmarshal masked: %v", err)
+	}
+	prevNorm, _ := json.Marshal(prevObj)
+	maskedNorm, _ := json.Marshal(maskedObj)
+	if string(prevNorm) != string(maskedNorm) {
+		t.Fatalf("preview JSON diverged from MaskJSON:\npreview: %s\nmasked:  %s", prevNorm, maskedNorm)
+	}
+}
+
+func TestEngineTracksUnresolvedPlaceholders(t *testing.T) {
+	eng := New(&config.Config{
+		Words:          []string{"SYNTHETIC-KNOWN-VAL"},
+		ScopeIsolation: true,
+	})
+	defer eng.Close()
+
+	eng.ConfigureDebugCapture(true, time.Minute, 10, true)
+	capID := eng.BeginCapture()
+	masked, err := eng.MaskRequest(context.Background(), RequestMeta{
+		Protocol:    config.ProtocolClaude,
+		Model:       "claude-test",
+		CaptureID:   capID,
+		CallerScope: "scope-a",
+	}, []byte(`{"messages":[{"role":"user","content":"SYNTHETIC-KNOWN-VAL"}]}`))
+	if err != nil {
+		t.Fatalf("MaskRequest: %v", err)
+	}
+
+	// Extract the real placeholder emitted for SYNTHETIC-KNOWN-VAL and pair it with an unknown one.
+	var reqObj struct {
+		Messages []struct {
+			Content string `json:"content"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(masked, &reqObj); err != nil {
+		t.Fatalf("unmarshal masked: %v", err)
+	}
+	knownPH := reqObj.Messages[0].Content
+	unknownPH := "{{API_KEY_zzzz2222}}"
+
+	respBody := []byte(`{"content":[{"type":"text","text":"known ` + knownPH + ` and unknown ` + unknownPH + ` twice ` + unknownPH + `"}]}`)
+	restored, restoredCount := eng.RestoreResponseWithMeta(RequestMeta{
+		Protocol:    config.ProtocolClaude,
+		Model:       "claude-test",
+		CaptureID:   capID,
+		CallerScope: "scope-a",
+	}, "application/json", respBody)
+	if restoredCount != 1 || !strings.Contains(string(restored), "SYNTHETIC-KNOWN-VAL") || !strings.Contains(string(restored), unknownPH) {
+		t.Fatalf("unexpected restore result: count=%d body=%s", restoredCount, restored)
+	}
+
+	st := eng.StatusWithOptions(10, "")
+	if st.Stats.PlaceholdersRestored != 1 || st.Stats.PlaceholdersUnresolved != 2 {
+		t.Fatalf("expected restored=1 unresolved=2, got %+v", st.Stats)
+	}
+	if st.Stats.ByProtocol[config.ProtocolClaude].PlaceholdersUnresolved != 2 || st.Stats.ByModel["claude-test"].PlaceholdersUnresolved != 2 {
+		t.Fatalf("expected dimension unresolved=2, protocol=%+v model=%+v", st.Stats.ByProtocol, st.Stats.ByModel)
+	}
+	if len(st.RecentEvents) == 0 || st.RecentEvents[0].UnresolvedCount != 2 {
+		t.Fatalf("expected recent restore event with unresolved_count=2, got %+v", st.RecentEvents)
+	}
+	capSnap := eng.DebugCaptureSnapshot(10, capID, "", "")
+	if len(capSnap.Entries) != 1 || capSnap.Entries[0].UnresolvedCount != 2 {
+		t.Fatalf("expected capture entry with unresolved_count=2, got %+v", capSnap.Entries)
+	}
+	if prom := eng.PrometheusMetrics(); !strings.Contains(prom, "cpa_reductant_placeholders_unresolved_total 2") {
+		t.Fatalf("expected prometheus unresolved counter=2, got:\n%s", prom)
+	}
+
+	// Verify streaming writer reports unresolved count as well.
+	buf := &restoreBuffer{header: http.Header{"Content-Type": {"text/event-stream"}}}
+	sw := eng.NewStreamWriterForScope(buf, "scope-a", config.ProtocolClaude, "claude-test")
+	_, _ = sw.Write([]byte("event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"seen " + knownPH + " and " + unknownPH + "\"}}\n\n"))
+	sw.Finish()
+	if sw.Unresolved() != 1 {
+		t.Fatalf("expected stream writer Unresolved()=1, got %d", sw.Unresolved())
 	}
 }

@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 	"unicode/utf8"
+	"unsafe"
 
 	"github.com/moraxyc/cpa-reductant/internal/config"
 	"github.com/yetone/magpie/pkg/guard"
@@ -631,7 +632,7 @@ func (r *modelRunner) FindDryRun(ctx context.Context, cfg config.ModelConfig, te
 		t := texts[idx]
 		for _, p := range cutChunks(t, guardChunkSize) {
 			sub := t[p.at:p.end]
-			k := sha256.Sum256([]byte(sub))
+			k := textSum(sub)
 			if fs, ok := r.cache.peek(k); ok && spansFit(fs, sub) {
 				continue
 			}
@@ -678,7 +679,7 @@ func (r *modelRunner) FindDryRun(ctx context.Context, cfg config.ModelConfig, te
 		var all []redact.Found
 		for _, p := range ps {
 			sub := t[p.at:p.end]
-			k := sha256.Sum256([]byte(sub))
+			k := textSum(sub)
 			fs, ok := r.cache.peek(k)
 			if !ok || !spansFit(fs, sub) {
 				fs = local[k]
@@ -831,7 +832,7 @@ func (r *modelRunner) notePartial(missingNew, totalUnits int, wait time.Duration
 }
 
 func (r *modelRunner) analyzePiece(ctx context.Context, m spanFinder, piece string, priorityLeftBytes int) (bool, error) {
-	k := sha256.Sum256([]byte(piece))
+	k := textSum(piece)
 	if _, ok := r.cache.get(k); ok {
 		return false, nil
 	}
@@ -991,6 +992,12 @@ func (r *modelRunner) takeTurn(ctx context.Context, left int) bool {
 	}
 }
 
+// textSum computes s's SHA-256 directly over its backing bytes without
+// allocating a []byte copy (aligning with Magpie's internal/pii/find.go).
+func textSum(s string) [32]byte {
+	return sha256.Sum256(unsafe.Slice(unsafe.StringData(s), len(s)))
+}
+
 func (r *modelRunner) known(texts []string) (out [][]redact.Found, miss []int) {
 	return r.knownWith(texts, true)
 }
@@ -1005,7 +1012,7 @@ func (r *modelRunner) knownWith(texts []string, mutate bool) (out [][]redact.Fou
 		if t == "" {
 			continue
 		}
-		k := sha256.Sum256([]byte(t))
+		k := textSum(t)
 		if fs, ok := lookup(k); ok && spansFit(fs, t) {
 			out[i] = fs
 			continue
@@ -1019,7 +1026,7 @@ func (r *modelRunner) knownWith(texts []string, mutate bool) (out [][]redact.Fou
 		complete := true
 		for _, p := range ps {
 			sub := t[p.at:p.end]
-			fs, ok := lookup(sha256.Sum256([]byte(sub)))
+			fs, ok := lookup(textSum(sub))
 			if !ok || !spansFit(fs, sub) {
 				complete = false
 				continue
@@ -1061,7 +1068,7 @@ func (r *modelRunner) missingUnits(texts []string, miss []int) ([]missingUnit, m
 		for q := len(ps) - 1; q >= 0; q-- {
 			p := ps[q]
 			sub := t[p.at:p.end]
-			k := sha256.Sum256([]byte(sub))
+			k := textSum(sub)
 			if seen[k] {
 				continue
 			}
@@ -1242,8 +1249,8 @@ func landmark(t string, from, to int, c byte) int {
 		}
 		e := i + 1
 		h := uint64(14695981039346656037)
-		for _, b := range []byte(t[max(0, e-landmarkLen):e]) {
-			h ^= uint64(b)
+		for j := max(0, e-landmarkLen); j < e; j++ {
+			h ^= uint64(t[j])
 			h *= 1099511628211
 		}
 		if at < 0 || h < best {

@@ -243,6 +243,7 @@ func (p *Plugin) handleResponseInterceptStreamChunk(req streamChunkInterceptRequ
 			resTotal,
 			resTrunc,
 			sess.writer.Put(),
+			sess.writer.Unresolved(),
 			time.Since(sess.startedAt),
 		)
 		sess.lastCapFlush = time.Now()
@@ -282,13 +283,14 @@ func (p *Plugin) handleRequestComplete(req requestCompletionRequest) {
 		}
 		dur := time.Since(sess.startedAt)
 		put := sess.writer.Put()
+		unresolved := sess.writer.Unresolved()
 		p.engine.RecordStreamRestore(engine.RequestMeta{
 			Protocol:       sess.protocol,
 			Model:          sess.model,
 			Stream:         true,
 			HostCallbackID: callbackID,
 			CaptureID:      sess.captureID,
-		}, sess.bytesOut, put, dur, completionErr)
+		}, sess.bytesOut, put, unresolved, dur, completionErr)
 		if sess.captureID != 0 {
 			upBytes, upTotal, upTrunc := sess.upstreamCap.Snapshot()
 			resBytes, resTotal, resTrunc := sess.restoredCap.Snapshot()
@@ -302,6 +304,7 @@ func (p *Plugin) handleRequestComplete(req requestCompletionRequest) {
 				resTotal,
 				resTrunc,
 				put,
+				unresolved,
 				dur,
 				completionErr,
 			)

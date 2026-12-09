@@ -1,9 +1,133 @@
+diff --git a/internal/redact/preview_json.go b/internal/redact/preview_json.go
+new file mode 100644
+index 0000000..8c9d4e2
+--- /dev/null
++++ b/internal/redact/preview_json.go
+@@ -0,0 +1,118 @@
++package redact
++
++import "strings"
++
++// previewPut produces the placeholder, made-up key, or stand-in that Preview
++// would emit for (kind, v) without recording it in memory or known-value maps.
++func previewPut(o Options) func(kind, v string) string {
++	put := tag
++	if o.Shape {
++		put = func(kind, v string) string {
++			name, k := splitName(v)
++			if f, ok := shapeOf(kind, k); ok {
++				return name + f
++			}
++			return tag(kind, v)
++		}
++	}
++	tagOrShape := put
++	return func(kind, v string) string {
++		if kind == "USERNAME" {
++			return standInOf(v)
++		}
++		if kind == "IP" {
++			if at, _, ok := ipStandIns(v); ok {
++				return at(0)
++			}
++		}
++		return tagOrShape(kind, v)
++	}
++}
++
++// PreviewJSON is MaskJSON with nothing remembered: it reuses MaskJSON's JSON
++// structural classification (signed blocks, tool arguments, protocol
++// definitions, data: URLs, and kept metadata keys) while leaving the global
++// placeholder, known-value, shape, and sent-memo stores untouched.
++func PreviewJSON(body []byte, o Options) []byte {
++	o.sent = false
++	signed, args, defs := scan(body)
++	ri := buildRootIndex(signed, args, defs)
++	masked := func(flags uint8, key, s string) bool {
++		return !keepFlags(flags, key, s) && flags&flagSigned == 0
++	}
++	defsO := o
++	defsO.Model = nil
++	var read []string
++	if o.Model != nil {
++		var texts []string
++		if ok := walkFlags(body, &ri, 0, flagSigned|flagDefs, walkLog{read: &read}, func(flags uint8, key, s string) string {
++			if masked(flags, key, s) && flags&flagDefs == 0 {
++				texts = append(texts, s)
++			}
++			return s
++		}); ok {
++			o = withModel(o, texts)
++		} else {
++			read = nil
++		}
++	}
++	basePut := previewPut(o)
++	var seen []string
++	put := func(kind, v string) string {
++		p := basePut(kind, v)
++		seen = append(seen, v, p)
++		return p
++	}
++	var edits, defEdits []strEdit
++	ok := walkFlags(body, &ri, 0, flagSigned|flagDefs, walkLog{edits: &edits, texts: read}, func(flags uint8, key, s string) string {
++		if dataURL(s) || flags&flagSigned != 0 {
++			return s
++		}
++		if o.Secrets && flags&flagArgs != 0 && namedSecret(key, s) {
++			return put("SECRET", s)
++		}
++		if !masked(flags, key, s) || flags&flagDefs != 0 {
++			return s
++		}
++		so := o
++		so.args = flags&flagArgs != 0 || key == "arguments"
++		t, _ := mask(s, so, put, asJSON(key, ""))
++		return t
++	})
++	if ok && len(defs) > 0 {
++		ok = walkFlags(body, &ri, flagDefs, flagSigned, walkLog{prior: edits, edits: &defEdits}, func(flags uint8, key, s string) string {
++			if !masked(flags, key, s) || flags&flagDefs == 0 {
++				return s
++			}
++			t, _ := mask(s, defsO, put, asJSON(key, ""))
++			return t
++		})
++	}
++	if !ok {
++		return []byte(Preview(string(body), o))
++	}
++	edits = append(edits, defEdits...)
++	if len(signed) == 0 {
++		return withEdits(body, edits)
++	}
++	var remask *strings.Replacer
++	if len(seen) > 0 {
++		remask = replacerOf(seen)
++	}
++	var signedEdits []strEdit
++	if walkFlags(body, &ri, flagSigned, 0, walkLog{edits: &signedEdits}, func(flags uint8, key, s string) string {
++		if keepFlags(flags, key, s) || flags&flagSigned == 0 {
++			return s
++		}
++		t := s
++		if remask != nil {
++			t = remask.Replace(s)
++		}
++		ko := Options{Secrets: o.Secrets, Route: o.Route}
++		t, _ = apply(t, knownSpans(t, ko), basePut, o)
++		return t
++	}) {
++		edits = append(edits, signedEdits...)
++	}
++	return withEdits(body, edits)
++}
 diff --git a/pkg/redact/redact.go b/pkg/redact/redact.go
 new file mode 100644
-index 0000000..c7e8c91
+index 0000000..4f3d9a1
 --- /dev/null
 +++ b/pkg/redact/redact.go
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,54 @@
 +package redact
 +
 +import (
@@ -44,6 +168,7 @@ index 0000000..c7e8c91
 +func Hint(kind, v string) (string, int)             { return redact.Hint(kind, v) }
 +func Mask(s string, o Options) (string, int)        { return redact.Mask(s, o) }
 +func Preview(s string, o Options) string            { return redact.Preview(s, o) }
++func PreviewJSON(body []byte, o Options) []byte     { return redact.PreviewJSON(body, o) }
 +func Restore(s string, escaped bool) string         { return redact.Restore(s, escaped) }
 +func MaskJSON(body []byte, o Options) ([]byte, int) { return redact.MaskJSON(body, o) }
 +func RestoreJSON(body []byte) []byte                { return redact.RestoreJSON(body) }

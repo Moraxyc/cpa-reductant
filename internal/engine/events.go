@@ -54,17 +54,18 @@ func toEventHits(hits []redact.Hit) []EventHit {
 
 // FilterEvent represents one sanitized request, restore, or model event.
 type FilterEvent struct {
-	ID            uint64     `json:"id"`
-	Timestamp     string     `json:"timestamp"`
-	Phase         string     `json:"phase"`
-	Protocol      string     `json:"protocol,omitempty"`
-	Model         string     `json:"model,omitempty"`
-	Action        string     `json:"action"`
-	DurationMS    float64    `json:"duration_ms"`
-	Bytes         int        `json:"bytes,omitempty"`
-	RestoredCount int        `json:"restored_count,omitempty"`
-	Error         string     `json:"error,omitempty"`
-	Hits          []EventHit `json:"hits,omitempty"`
+	ID              uint64     `json:"id"`
+	Timestamp       string     `json:"timestamp"`
+	Phase           string     `json:"phase"`
+	Protocol        string     `json:"protocol,omitempty"`
+	Model           string     `json:"model,omitempty"`
+	Action          string     `json:"action"`
+	DurationMS      float64    `json:"duration_ms"`
+	Bytes           int        `json:"bytes,omitempty"`
+	RestoredCount   int        `json:"restored_count,omitempty"`
+	UnresolvedCount int        `json:"unresolved_count,omitempty"`
+	Error           string     `json:"error,omitempty"`
+	Hits            []EventHit `json:"hits,omitempty"`
 }
 
 func roundMS(v float64) float64 {

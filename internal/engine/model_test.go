@@ -1472,3 +1472,42 @@ func TestModelLifecycleClosesEvictedAndRacedInstances(t *testing.T) {
 		})
 	}
 }
+
+func TestTextSumMatchesSHA256AndHashesInPlace(t *testing.T) {
+	for _, s := range []string{"", "Alice", "hello world\x00日本語"} {
+		if got, want := textSum(s), sha256.Sum256([]byte(s)); got != want {
+			t.Fatalf("textSum(%q) = %x, want %x", s, got, want)
+		}
+	}
+
+	dir := writeMarkerModelDir(t)
+	runner := newModelRunner(config.ModelConfig{Enabled: true, Dir: dir})
+	defer runner.Close()
+	runner.loader = func(string) (spanFinder, error) {
+		return fakeSpanFinder{fn: func(text string) []guard.Span {
+			idx := strings.Index(text, "Alice")
+			if idx < 0 {
+				return nil
+			}
+			return []guard.Span{{Start: idx, End: idx + len("Alice"), Label: "private_person", Score: 0.95}}
+		}}, nil
+	}
+
+	texts := make([]string, 0, 20)
+	for i := range 20 {
+		texts = append(texts, fmt.Sprintf("turn %c Alice %s", 'A'+i%26, strings.Repeat("words go here ", 1000)))
+	}
+	want, err := runner.Find(context.Background(), runner.cfg, texts)
+	if err != nil {
+		t.Fatalf("Find: %v", err)
+	}
+	got, miss := runner.known(texts)
+	if len(miss) != 0 {
+		t.Fatalf("expected 0 misses after priming cache, got %d", len(miss))
+	}
+	for i := range want {
+		if len(got[i]) != len(want[i]) || len(got[i]) == 0 {
+			t.Fatalf("text %d: got=%v want=%v", i, got[i], want[i])
+		}
+	}
+}

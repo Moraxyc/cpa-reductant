@@ -85,15 +85,16 @@ func (l *latencyTracker) snapshot() LatencySummary {
 
 // DimensionStats aggregates filter activity per protocol or per model.
 type DimensionStats struct {
-	Requests             int64 `json:"requests"`
-	Masked               int64 `json:"masked"`
-	Warned               int64 `json:"warned"`
-	Blocked              int64 `json:"blocked"`
-	Restored             int64 `json:"restored"`
-	Hits                 int64 `json:"hits"`
-	PlaceholdersRestored int64 `json:"placeholders_restored"`
-	BytesIn              int64 `json:"bytes_in"`
-	BytesOut             int64 `json:"bytes_out"`
+	Requests               int64 `json:"requests"`
+	Masked                 int64 `json:"masked"`
+	Warned                 int64 `json:"warned"`
+	Blocked                int64 `json:"blocked"`
+	Restored               int64 `json:"restored"`
+	Hits                   int64 `json:"hits"`
+	PlaceholdersRestored   int64 `json:"placeholders_restored"`
+	PlaceholdersUnresolved int64 `json:"placeholders_unresolved,omitempty"`
+	BytesIn                int64 `json:"bytes_in"`
+	BytesOut               int64 `json:"bytes_out"`
 }
 
 type eventRing struct {

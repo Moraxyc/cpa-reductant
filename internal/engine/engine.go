@@ -19,29 +19,30 @@ import (
 var ErrBlocked = errors.New("request blocked by redaction policy")
 
 type StatsSnapshot struct {
-	RequestsTotal        int64                     `json:"requests_total"`
-	RequestsMasked       int64                     `json:"requests_masked"`
-	RequestsWarned       int64                     `json:"requests_warned"`
-	RequestsBlocked      int64                     `json:"requests_blocked"`
-	RequestsError        int64                     `json:"requests_error"`
-	ResponsesTotal       int64                     `json:"responses_total"`
-	ResponsesRestored    int64                     `json:"responses_restored"`
-	StreamsTotal         int64                     `json:"streams_total"`
-	StreamsRestored      int64                     `json:"streams_restored"`
-	StreamsFailed        int64                     `json:"streams_failed"`
-	PlaceholdersRestored int64                     `json:"placeholders_restored"`
-	BytesMaskedIn        int64                     `json:"bytes_masked_in"`
-	BytesRestoredOut     int64                     `json:"bytes_restored_out"`
-	MaskLatency          LatencySummary            `json:"mask_latency_ms"`
-	RestoreLatency       LatencySummary            `json:"restore_latency_ms"`
-	HitsTotal            int64                     `json:"hits_total"`
-	HitsMasked           int64                     `json:"hits_masked"`
-	HitsWarned           int64                     `json:"hits_warned"`
-	HitsBlocked          int64                     `json:"hits_blocked"`
-	HitsByKind           map[string]int64          `json:"hits_by_kind,omitempty"`
-	HitsByFinder         map[string]int64          `json:"hits_by_finder,omitempty"`
-	ByProtocol           map[string]DimensionStats `json:"by_protocol,omitempty"`
-	ByModel              map[string]DimensionStats `json:"by_model,omitempty"`
+	RequestsTotal          int64                     `json:"requests_total"`
+	RequestsMasked         int64                     `json:"requests_masked"`
+	RequestsWarned         int64                     `json:"requests_warned"`
+	RequestsBlocked        int64                     `json:"requests_blocked"`
+	RequestsError          int64                     `json:"requests_error"`
+	ResponsesTotal         int64                     `json:"responses_total"`
+	ResponsesRestored      int64                     `json:"responses_restored"`
+	StreamsTotal           int64                     `json:"streams_total"`
+	StreamsRestored        int64                     `json:"streams_restored"`
+	StreamsFailed          int64                     `json:"streams_failed"`
+	PlaceholdersRestored   int64                     `json:"placeholders_restored"`
+	PlaceholdersUnresolved int64                     `json:"placeholders_unresolved,omitempty"`
+	BytesMaskedIn          int64                     `json:"bytes_masked_in"`
+	BytesRestoredOut       int64                     `json:"bytes_restored_out"`
+	MaskLatency            LatencySummary            `json:"mask_latency_ms"`
+	RestoreLatency         LatencySummary            `json:"restore_latency_ms"`
+	HitsTotal              int64                     `json:"hits_total"`
+	HitsMasked             int64                     `json:"hits_masked"`
+	HitsWarned             int64                     `json:"hits_warned"`
+	HitsBlocked            int64                     `json:"hits_blocked"`
+	HitsByKind             map[string]int64          `json:"hits_by_kind,omitempty"`
+	HitsByFinder           map[string]int64          `json:"hits_by_finder,omitempty"`
+	ByProtocol             map[string]DimensionStats `json:"by_protocol,omitempty"`
+	ByModel                map[string]DimensionStats `json:"by_model,omitempty"`
 }
 
 type PolicySummary struct {
@@ -88,30 +89,31 @@ type PreviewResult struct {
 }
 
 type engineStats struct {
-	mu                   sync.Mutex
-	requestsTotal        int64
-	requestsMasked       int64
-	requestsWarned       int64
-	requestsBlocked      int64
-	requestsError        int64
-	responsesTotal       int64
-	responsesRestored    int64
-	streamsTotal         int64
-	streamsRestored      int64
-	streamsFailed        int64
-	placeholdersRestored int64
-	bytesMaskedIn        int64
-	bytesRestoredOut     int64
-	hitsTotal            int64
-	hitsMasked           int64
-	hitsWarned           int64
-	hitsBlocked          int64
-	byKind               map[string]int64
-	byFinder             map[string]int64
-	byProtocol           map[string]DimensionStats
-	byModel              map[string]DimensionStats
-	maskLatency          latencyTracker
-	restoreLatency       latencyTracker
+	mu                     sync.Mutex
+	requestsTotal          int64
+	requestsMasked         int64
+	requestsWarned         int64
+	requestsBlocked        int64
+	requestsError          int64
+	responsesTotal         int64
+	responsesRestored      int64
+	streamsTotal           int64
+	streamsRestored        int64
+	streamsFailed          int64
+	placeholdersRestored   int64
+	placeholdersUnresolved int64
+	bytesMaskedIn          int64
+	bytesRestoredOut       int64
+	hitsTotal              int64
+	hitsMasked             int64
+	hitsWarned             int64
+	hitsBlocked            int64
+	byKind                 map[string]int64
+	byFinder               map[string]int64
+	byProtocol             map[string]DimensionStats
+	byModel                map[string]DimensionStats
+	maskLatency            latencyTracker
+	restoreLatency         latencyTracker
 }
 
 func (s *engineStats) recordMask(protocol, model string, bytesIn int, hits []redact.Hit, blocked bool, dur time.Duration) {
@@ -213,12 +215,15 @@ func (s *engineStats) recordMaskError(protocol, model string, bytesIn int, dur t
 	s.byModel = updateDim(s.byModel, model)
 }
 
-func (s *engineStats) recordRestore(protocol, model string, stream bool, bytesOut, restored int, failed bool, dur time.Duration) {
+func (s *engineStats) recordRestore(protocol, model string, stream bool, bytesOut, restored, unresolved int, failed bool, dur time.Duration) {
 	s.restoreLatency.record(dur)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.bytesRestoredOut += int64(bytesOut)
+	if unresolved > 0 {
+		s.placeholdersUnresolved += int64(unresolved)
+	}
 	if stream {
 		s.streamsTotal++
 		if failed {
@@ -249,6 +254,9 @@ func (s *engineStats) recordRestore(protocol, model string, stream bool, bytesOu
 			d.Restored++
 			d.PlaceholdersRestored += int64(restored)
 		}
+		if unresolved > 0 {
+			d.PlaceholdersUnresolved += int64(unresolved)
+		}
 		m[key] = d
 		return m
 	}
@@ -263,25 +271,26 @@ func (s *engineStats) snapshot() StatsSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := StatsSnapshot{
-		RequestsTotal:        s.requestsTotal,
-		RequestsMasked:       s.requestsMasked,
-		RequestsWarned:       s.requestsWarned,
-		RequestsBlocked:      s.requestsBlocked,
-		RequestsError:        s.requestsError,
-		ResponsesTotal:       s.responsesTotal,
-		ResponsesRestored:    s.responsesRestored,
-		StreamsTotal:         s.streamsTotal,
-		StreamsRestored:      s.streamsRestored,
-		StreamsFailed:        s.streamsFailed,
-		PlaceholdersRestored: s.placeholdersRestored,
-		BytesMaskedIn:        s.bytesMaskedIn,
-		BytesRestoredOut:     s.bytesRestoredOut,
-		MaskLatency:          maskLat,
-		RestoreLatency:       restoreLat,
-		HitsTotal:            s.hitsTotal,
-		HitsMasked:           s.hitsMasked,
-		HitsWarned:           s.hitsWarned,
-		HitsBlocked:          s.hitsBlocked,
+		RequestsTotal:          s.requestsTotal,
+		RequestsMasked:         s.requestsMasked,
+		RequestsWarned:         s.requestsWarned,
+		RequestsBlocked:        s.requestsBlocked,
+		RequestsError:          s.requestsError,
+		ResponsesTotal:         s.responsesTotal,
+		ResponsesRestored:      s.responsesRestored,
+		StreamsTotal:           s.streamsTotal,
+		StreamsRestored:        s.streamsRestored,
+		StreamsFailed:          s.streamsFailed,
+		PlaceholdersRestored:   s.placeholdersRestored,
+		PlaceholdersUnresolved: s.placeholdersUnresolved,
+		BytesMaskedIn:          s.bytesMaskedIn,
+		BytesRestoredOut:       s.bytesRestoredOut,
+		MaskLatency:            maskLat,
+		RestoreLatency:         restoreLat,
+		HitsTotal:              s.hitsTotal,
+		HitsMasked:             s.hitsMasked,
+		HitsWarned:             s.hitsWarned,
+		HitsBlocked:            s.hitsBlocked,
 	}
 	if len(s.byKind) > 0 {
 		out.HitsByKind = make(map[string]int64, len(s.byKind))
@@ -916,7 +925,7 @@ func (e *Engine) RestoreResponseWithMeta(meta RequestMeta, contentType string, b
 	start := time.Now()
 	if len(body) == 0 || IsBinaryContentType(contentType) {
 		dur := time.Since(start)
-		e.stats.recordRestore(meta.Protocol, meta.Model, false, len(body), 0, false, dur)
+		e.stats.recordRestore(meta.Protocol, meta.Model, false, len(body), 0, 0, false, dur)
 		if meta.CaptureID != 0 && e.capture != nil {
 			durMS := roundMS(float64(dur.Microseconds()) / 1000.0)
 			binary := IsBinaryContentType(contentType)
@@ -933,7 +942,7 @@ func (e *Engine) RestoreResponseWithMeta(meta RequestMeta, contentType string, b
 	}
 	if config.NormalizeProtocol(meta.Protocol) == config.ProtocolOpenAISpeech && !json.Valid(body) {
 		dur := time.Since(start)
-		e.stats.recordRestore(meta.Protocol, meta.Model, false, len(body), 0, false, dur)
+		e.stats.recordRestore(meta.Protocol, meta.Model, false, len(body), 0, 0, false, dur)
 		if meta.CaptureID != 0 && e.capture != nil {
 			durMS := roundMS(float64(dur.Microseconds()) / 1000.0)
 			e.capture.update(meta.CaptureID, func(ev *DebugCaptureEntry) {
@@ -962,19 +971,21 @@ func (e *Engine) RestoreResponseWithMeta(meta RequestMeta, contentType string, b
 	out := buf.Bytes()
 	put := w.Put()
 	restoredCount := sumPutCounts(put)
+	unresolvedCount := w.Unresolved()
 	dur := time.Since(start)
 
-	e.stats.recordRestore(meta.Protocol, meta.Model, false, len(out), restoredCount, false, dur)
-	if restoredCount > 0 {
+	e.stats.recordRestore(meta.Protocol, meta.Model, false, len(out), restoredCount, unresolvedCount, false, dur)
+	if restoredCount > 0 || unresolvedCount > 0 {
 		e.touchActivity()
 		e.events.push(FilterEvent{
-			Phase:         "response",
-			Protocol:      meta.Protocol,
-			Model:         meta.Model,
-			Action:        "restore",
-			DurationMS:    float64(dur.Microseconds()) / 1000.0,
-			Bytes:         len(out),
-			RestoredCount: restoredCount,
+			Phase:           "response",
+			Protocol:        meta.Protocol,
+			Model:           meta.Model,
+			Action:          "restore",
+			DurationMS:      float64(dur.Microseconds()) / 1000.0,
+			Bytes:           len(out),
+			RestoredCount:   restoredCount,
+			UnresolvedCount: unresolvedCount,
 		})
 	}
 	if meta.CaptureID != 0 && e.capture != nil {
@@ -995,6 +1006,7 @@ func (e *Engine) RestoreResponseWithMeta(meta RequestMeta, contentType string, b
 			ev.RestoredResponseBytes = resBytes
 			ev.RestoredResponseTruncated = resTrunc
 			ev.RestoredCount = restoredCount
+			ev.UnresolvedCount = unresolvedCount
 			ev.RestoredItems = items
 		})
 	}
@@ -1011,6 +1023,7 @@ func (e *Engine) RecordStreamCaptureProgress(
 	restoredTotal int,
 	restoredTruncated bool,
 	put map[string]int,
+	unresolved int,
 	dur time.Duration,
 ) {
 	e.recordStreamCapture(
@@ -1024,6 +1037,7 @@ func (e *Engine) RecordStreamCaptureProgress(
 		restoredTotal,
 		restoredTruncated,
 		put,
+		unresolved,
 		dur,
 		nil,
 	)
@@ -1039,6 +1053,7 @@ func (e *Engine) RecordStreamCapture(
 	restoredTotal int,
 	restoredTruncated bool,
 	put map[string]int,
+	unresolved int,
 	dur time.Duration,
 	err error,
 ) {
@@ -1057,6 +1072,7 @@ func (e *Engine) RecordStreamCapture(
 		restoredTotal,
 		restoredTruncated,
 		put,
+		unresolved,
 		dur,
 		err,
 	)
@@ -1073,6 +1089,7 @@ func (e *Engine) recordStreamCapture(
 	restoredTotal int,
 	restoredTruncated bool,
 	put map[string]int,
+	unresolved int,
 	dur time.Duration,
 	err error,
 ) {
@@ -1119,6 +1136,7 @@ func (e *Engine) recordStreamCapture(
 		ev.RestoredResponseBytes = restoredTotal
 		ev.RestoredResponseTruncated = resTrunc
 		ev.RestoredCount = restoredCount
+		ev.UnresolvedCount = unresolved
 		ev.RestoredItems = items
 		if err != nil {
 			ev.Error = err.Error()
@@ -1126,42 +1144,45 @@ func (e *Engine) recordStreamCapture(
 	})
 }
 
-func (e *Engine) RecordStreamRestore(meta RequestMeta, bytesOut int, put map[string]int, dur time.Duration, err error) {
+func (e *Engine) RecordStreamRestore(meta RequestMeta, bytesOut int, put map[string]int, unresolved int, dur time.Duration, err error) {
 	restoredCount := sumPutCounts(put)
 	failed := err != nil
-	e.stats.recordRestore(meta.Protocol, meta.Model, true, bytesOut, restoredCount, failed, dur)
-	if failed || restoredCount > 0 {
+	e.stats.recordRestore(meta.Protocol, meta.Model, true, bytesOut, restoredCount, unresolved, failed, dur)
+	if failed || restoredCount > 0 || unresolved > 0 {
 		e.touchActivity()
 	}
 	durMS := float64(dur.Microseconds()) / 1000.0
 	if failed {
 		e.events.push(FilterEvent{
-			Phase:         "stream",
-			Protocol:      meta.Protocol,
-			Model:         meta.Model,
-			Action:        "error",
-			DurationMS:    durMS,
-			Bytes:         bytesOut,
-			RestoredCount: restoredCount,
-			Error:         err.Error(),
+			Phase:           "stream",
+			Protocol:        meta.Protocol,
+			Model:           meta.Model,
+			Action:          "error",
+			DurationMS:      durMS,
+			Bytes:           bytesOut,
+			RestoredCount:   restoredCount,
+			UnresolvedCount: unresolved,
+			Error:           err.Error(),
 		})
 		e.logEvent("warn", meta.HostCallbackID, "cpa-reductant stream restore failed", map[string]any{
-			"protocol":       meta.Protocol,
-			"model":          meta.Model,
-			"restored_count": restoredCount,
-			"error":          err.Error(),
+			"protocol":         meta.Protocol,
+			"model":            meta.Model,
+			"restored_count":   restoredCount,
+			"unresolved_count": unresolved,
+			"error":            err.Error(),
 		})
 		return
 	}
-	if restoredCount > 0 {
+	if restoredCount > 0 || unresolved > 0 {
 		e.events.push(FilterEvent{
-			Phase:         "stream",
-			Protocol:      meta.Protocol,
-			Model:         meta.Model,
-			Action:        "restore",
-			DurationMS:    durMS,
-			Bytes:         bytesOut,
-			RestoredCount: restoredCount,
+			Phase:           "stream",
+			Protocol:        meta.Protocol,
+			Model:           meta.Model,
+			Action:          "restore",
+			DurationMS:      durMS,
+			Bytes:           bytesOut,
+			RestoredCount:   restoredCount,
+			UnresolvedCount: unresolved,
 		})
 	}
 }

@@ -16,6 +16,7 @@ type StreamWriter interface {
 	Write([]byte) (int, error)
 	Finish()
 	Put() map[string]int
+	Unresolved() int
 }
 
 // placeholderStore decouples stream restoration and scope isolation from

@@ -499,3 +499,10 @@ func (sw *scopedStreamWriter) Put() map[string]int {
 	}
 	return sw.allowedPut
 }
+
+func (sw *scopedStreamWriter) Unresolved() int {
+	if sw.bypass || sw.inner == nil {
+		return 0
+	}
+	return sw.inner.Unresolved()
+}

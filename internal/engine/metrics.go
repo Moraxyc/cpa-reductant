@@ -84,6 +84,10 @@ func RenderPrometheusMetrics(st Status) string {
 	fmt.Fprintf(&b, "# TYPE cpa_reductant_placeholders_restored_total counter\n")
 	fmt.Fprintf(&b, "cpa_reductant_placeholders_restored_total %d\n", s.PlaceholdersRestored)
 
+	fmt.Fprintf(&b, "# HELP cpa_reductant_placeholders_unresolved_total Total placeholder occurrences in responses that could not be restored.\n")
+	fmt.Fprintf(&b, "# TYPE cpa_reductant_placeholders_unresolved_total counter\n")
+	fmt.Fprintf(&b, "cpa_reductant_placeholders_unresolved_total %d\n", s.PlaceholdersUnresolved)
+
 	fmt.Fprintf(&b, "# HELP cpa_reductant_bytes_total Total bytes processed inbound and outbound.\n")
 	fmt.Fprintf(&b, "# TYPE cpa_reductant_bytes_total counter\n")
 	fmt.Fprintf(&b, "cpa_reductant_bytes_total{direction=\"in\"} %d\n", s.BytesMaskedIn)
