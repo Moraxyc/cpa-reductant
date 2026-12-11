@@ -233,7 +233,9 @@ func (p *Plugin) Dispatch(method string, input []byte) (any, error) {
 				"request_interceptor_omit_body_after": true,
 				"request_lifecycle_plugin":            true,
 				"response_interceptor":                true,
+				"response_interceptor_omit_request_bodies": true,
 				"response_stream_interceptor":         true,
+				"stream_chunk_omit_request_bodies_on_header_init": true,
 				"management_api":                      true,
 			},
 		}, nil

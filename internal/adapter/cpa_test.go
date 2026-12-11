@@ -111,7 +111,7 @@ func TestModelRouteSupportedAndSkippedCases(t *testing.T) {
 		t.Fatalf("unexpected formats: in=%v out=%v", inputs, outputs)
 	}
 
-	for _, capKey := range []string{"request_interceptor", "request_interceptor_omit_body_after", "request_lifecycle_plugin", "response_interceptor", "response_stream_interceptor"} {
+	for _, capKey := range []string{"request_interceptor", "request_interceptor_omit_body_after", "request_lifecycle_plugin", "response_interceptor", "response_interceptor_omit_request_bodies", "response_stream_interceptor", "stream_chunk_omit_request_bodies_on_header_init"} {
 		if caps[capKey] != true {
 			t.Fatalf("expected capability %s=true, got %#v", capKey, caps[capKey])
 		}
