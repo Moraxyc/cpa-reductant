@@ -65,7 +65,7 @@ func (e *Engine) PreviewWithOptions(ctx context.Context, req PreviewRequest) (re
 	var hits []redact.Hit
 	var modelErr error
 	blocked := false
-	options := e.redactOptionsWithMode(ctx, cfg, "", func(hit redact.Hit) {
+	options := e.redactOptionsWithMode(ctx, cfg, strings.TrimSpace(req.Model), func(hit redact.Hit) {
 		hits = append(hits, hit)
 		if hit.Action == redact.Block {
 			blocked = true

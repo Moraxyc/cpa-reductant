@@ -1,12 +1,79 @@
 diff --git a/internal/redact/preview_json.go b/internal/redact/preview_json.go
 new file mode 100644
-index 0000000..8c9d4e2
 --- /dev/null
 +++ b/internal/redact/preview_json.go
-@@ -0,0 +1,118 @@
+@@ -0,0 +1,186 @@
 +package redact
 +
-+import "strings"
++import (
++	"bytes"
++	"crypto/hmac"
++	"crypto/sha256"
++	"os"
++	"slices"
++	"strings"
++	"unsafe"
++)
++
++func peekSentSpans(what byte, s string, o Options, find func() []span) []span {
++	if !o.Secrets && !o.Personal || what == sentKnown && len(s) < minKnown {
++		if what == sentKnown {
++			return nil
++		}
++		return find()
++	}
++	if what == sentModel && (o.Model == nil || o.Route == "") {
++		return find()
++	}
++	curKey := key()
++	ph, _ := sentHMACPool.Get().(*pooledHMAC)
++	if ph == nil || !bytes.Equal(ph.key, curKey) {
++		ph = &pooledHMAC{h: hmac.New(sha256.New, curKey), key: bytes.Clone(curKey)}
++	} else {
++		ph.h.Reset()
++	}
++	var hdr [256]byte
++	ph.h.Write(appendSentHeader(hdr[:0], what, o))
++	if len(s) > 0 {
++		ph.h.Write(unsafe.Slice(unsafe.StringData(s), len(s)))
++	}
++	var k [32]byte
++	ph.h.Sum(k[:0])
++	sentHMACPool.Put(ph)
++	sk := sentKey(k[:16])
++	sentMemo.Lock()
++	pl, ok := sentMemo.cur.get(sk)
++	if !ok {
++		pl, ok = sentMemo.old.get(sk)
++	}
++	var sp []span
++	var path string
++	if ok {
++		sp = sentSpansOf(pl)
++	} else {
++		sentFile.Lock()
++		if !sentFile.loaded {
++			path = sentFile.path
++		}
++		sentFile.Unlock()
++	}
++	sentMemo.Unlock()
++
++	// Consult the persisted generation without hydrating the live memo.
++	if path != "" {
++		if b, err := os.ReadFile(path); err == nil {
++			if g, _, err := decodeSentAt(b); err == nil {
++				if pl, found := g.get(sk); found {
++					sp, ok = sentSpansOf(pl), true
++				}
++			}
++		}
++	}
++	if ok && !slices.ContainsFunc(sp, func(x span) bool { return x.end > len(s) || x.start > x.end }) {
++		return sp
++	}
++	return find()
++}
 +
 +// previewPut produces the placeholder, made-up key, or stand-in that Preview
 +// would emit for (kind, v) without recording it in memory or known-value maps.
@@ -115,7 +182,7 @@ index 0000000..8c9d4e2
 +			t = remask.Replace(s)
 +		}
 +		ko := Options{Secrets: o.Secrets, Route: o.Route}
-+		t, _ = apply(t, knownSpans(t, ko), basePut, o)
++		t, _ = apply(t, peekSentSpans(sentKnown, t, ko, func() []span { return knownSpans(t, ko) }), basePut, o)
 +		return t
 +	}) {
 +		edits = append(edits, signedEdits...)

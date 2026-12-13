@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -679,6 +680,74 @@ func TestEnginePreviewJSONMatchesMaskJSONDefinitions(t *testing.T) {
 	}
 	if strings.Contains(prev.Masked, "desc "+word) || strings.Contains(prev.Masked, "tool "+word) || strings.Contains(prev.Masked, "body "+word) {
 		t.Fatalf("expected descriptions and user content masked: %s", prev.Masked)
+	}
+}
+
+func TestEnginePreviewJSONSignedBlockMatchesMaskJSONSentMemo(t *testing.T) {
+	const (
+		route       = "preview-signed-sent-memo-model"
+		secret      = "violetCedarSignedValue7319"
+		laterSecret = "amberBirchSignedValue8421"
+		previewOnly = "silverWillowPreviewValue9532"
+	)
+	secrets := true
+	eng := New(&config.Config{Secrets: &secrets, KeyPath: filepath.Join(t.TempDir(), "key")})
+	defer eng.Close()
+	ctx := context.Background()
+	mask := func(body string) string {
+		t.Helper()
+		masked, err := eng.MaskRequest(ctx, RequestMeta{Route: route, Model: route}, []byte(body))
+		if err != nil {
+			t.Fatalf("MaskRequest: %v", err)
+		}
+		return string(masked)
+	}
+	preview := func(body string) string {
+		t.Helper()
+		res, err := eng.PreviewWithOptions(ctx, PreviewRequest{Text: body, Mode: PreviewModeJSON, Model: " " + route + " "})
+		if err != nil {
+			t.Fatalf("PreviewWithOptions: %v", err)
+		}
+		return res.Masked
+	}
+	teach := func(value string) {
+		t.Helper()
+		body := fmt.Sprintf(`{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"cfg","input":{"api_secret":%q}}]}]}`, value)
+		if got := mask(body); strings.Contains(got, value) || !redact.HasPlaceholder(got) {
+			t.Fatalf("tool argument was not masked: %s", got)
+		}
+	}
+
+	sent := fmt.Sprintf(`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"earlier note mentioning %s","signature":"sig-test-1"}]}]}`, secret)
+	if got := mask(sent); got != sent {
+		t.Fatalf("initial signed block changed: %s", got)
+	}
+	teach(secret)
+	stats := eng.Status().Stats
+	if got := preview(sent); !strings.Contains(got, "earlier note mentioning "+secret) || !strings.Contains(got, "sig-test-1") {
+		t.Fatalf("preview changed the previously sent signed block: %s", got)
+	}
+
+	unseen := fmt.Sprintf(`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"new note mentioning %s and %s","signature":"sig-test-2"},{"type":"tool_use","id":"t2","name":"cfg","input":{"api_secret":%q}}]}]}`, secret, laterSecret, previewOnly)
+	got := preview(unseen)
+	if strings.Contains(got, secret) || !strings.Contains(got, laterSecret) || strings.Contains(got, previewOnly) || !redact.HasPlaceholder(got) {
+		t.Fatalf("preview did not mask only the known and named secrets: %s", got)
+	}
+	if after := eng.Status().Stats; !reflect.DeepEqual(after, stats) {
+		t.Fatalf("preview changed stats: before %+v, after %+v", stats, after)
+	}
+	if restored := eng.RestoreJSON([]byte(got)); strings.Contains(string(restored), previewOnly) {
+		t.Fatalf("preview stored a reversible placeholder: %s", restored)
+	}
+	if got := mask(sent); got != sent {
+		t.Fatalf("MaskRequest changed the previously sent signed block: %s", got)
+	}
+
+	// An unseen preview must not pin the spans before this second value is learned.
+	teach(laterSecret)
+	unseen = strings.Replace(unseen, previewOnly, "differentToolArgument6403", 1)
+	if got := mask(unseen); strings.Contains(got, secret) || strings.Contains(got, laterSecret) {
+		t.Fatalf("MaskRequest reused stale preview spans: %s", got)
 	}
 }
 
