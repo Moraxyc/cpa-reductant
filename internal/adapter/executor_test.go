@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"github.com/yetone/magpie/pkg/imgmask"
 	"net/http"
 	"strings"
 	"testing"
@@ -333,6 +334,51 @@ func TestStreamExecutePropagatesInitialHostError(t *testing.T) {
 	abiErr, ok := err.(*pluginabi.Error)
 	if !ok || abiErr.StatusCode() != http.StatusTooManyRequests || abiErr.Code != "rate_limit" {
 		t.Fatalf("expected 429 rate_limit error, got %#v", err)
+	}
+}
+
+func TestExecutorImageOCR(t *testing.T) {
+	for _, tc := range adapterImageCases(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(imgmask.SetEngine(tc.reader))
+			e := engine.New(adapterImageConfig(t, tc.strict))
+			body := adapterImageBody(t, tc.data)
+			host := newFakeHost(func(method string, payload []byte, reply any) error {
+				var req pluginapi.HostModelExecutionRequest
+				if err := json.Unmarshal(payload, &req); err != nil {
+					return err
+				}
+				if tc.reader == nil {
+					if !bytes.Equal(req.Body, body) {
+						t.Fatal("unread image changed")
+					}
+					*reply.(*pluginapi.HostModelExecutionResponse) = pluginapi.HostModelExecutionResponse{Body: []byte(`{"text":"ok"}`)}
+				} else {
+					if bytes.Contains(req.Body, []byte(tc.data)) {
+						t.Fatal("image not masked")
+					}
+					hit := e.Status().RecentEvents[0].Hits[0]
+					*reply.(*pluginapi.HostModelExecutionResponse) = pluginapi.HostModelExecutionResponse{Body: mustJSON(t, map[string]string{"text": hit.Placeholder})}
+				}
+				return nil
+			})
+			p := NewPlugin(e, host)
+			defer p.Shutdown()
+			raw, err := p.Dispatch(pluginabi.MethodExecutorExecute, mustJSON(t, executorRequest{ExecutorRequest: pluginapi.ExecutorRequest{Model: "vision", Format: config.ProtocolOpenAI, SourceFormat: config.ProtocolOpenAI, OriginalRequest: body}}))
+			if tc.status != 0 {
+				abiErr, ok := err.(*pluginabi.Error)
+				if !ok || abiErr.StatusCode() != tc.status || abiErr.Code != tc.code || host.count() != 0 {
+					t.Fatalf("error=%#v upstream calls=%d", err, host.count())
+				}
+				return
+			}
+			if err != nil || host.count() != 1 {
+				t.Fatalf("error=%v upstream calls=%d", err, host.count())
+			}
+			if tc.reader != nil && !bytes.Contains(raw.(pluginapi.ExecutorResponse).Payload, []byte(adapterOCRTerm)) {
+				t.Fatal("image placeholder not restored")
+			}
+		})
 	}
 }
 

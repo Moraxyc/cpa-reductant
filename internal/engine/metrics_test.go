@@ -29,6 +29,12 @@ func TestRenderPrometheusMetrics(t *testing.T) {
 	out := eng.PrometheusMetrics()
 	for _, want := range []string{
 		"# TYPE cpa_reductant_requests_total counter",
+		"cpa_reductant_images_total 0",
+		"cpa_reductant_images_masked_total 0",
+		"cpa_reductant_images_unread_total 0",
+		"cpa_reductant_images_enabled 0",
+		"cpa_reductant_images_ppocr_installed 0",
+		"cpa_reductant_images_ppocr_loaded 0",
 		"cpa_reductant_requests_total 1",
 		`cpa_reductant_requests_by_action_total{action="masked"} 1`,
 		`cpa_reductant_hits_by_kind_total{kind="TERM"} 1`,

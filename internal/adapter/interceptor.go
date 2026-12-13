@@ -130,6 +130,9 @@ func (p *Plugin) handleRequestInterceptBefore(req requestInterceptRequest) plugi
 		CallerScope:    callerScope,
 	}, req.Body)
 	if err != nil {
+		if errors.Is(err, engine.ErrImageUnread) {
+			return jsonTerminationResponse(http.StatusBadRequest, "invalid_request_error", "image_redaction_unread", err.Error())
+		}
 		if errors.Is(err, engine.ErrBlocked) {
 			return jsonTerminationResponse(http.StatusBadRequest, "invalid_request_error", "redaction_blocked", err.Error())
 		}

@@ -365,3 +365,37 @@ policies:
 		}
 	}
 }
+
+func TestImagesConfig(t *testing.T) {
+	cfg, err := Parse(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Images.Enabled || cfg.Images.Strict || !cfg.Images.EffectiveAutoDownload() {
+		t.Fatalf("defaults: %+v", cfg.Images)
+	}
+	t.Setenv(EnvOCRDir, "test/../env-ocr")
+	if got := cfg.Images.EffectiveDir(); got != "env-ocr" {
+		t.Fatalf("environment dir: %q", got)
+	}
+	cfg.Images.Dir = "test/../explicit-ocr"
+	if got := cfg.Images.EffectiveDir(); got != "explicit-ocr" {
+		t.Fatalf("explicit dir: %q", got)
+	}
+	if _, err := Parse([]byte("images: {mirror: 'file:///tmp'}")); err == nil {
+		t.Fatal("accepted invalid mirror")
+	}
+	cfg, err = Parse([]byte("images: {auto_download: false}\npolicies:\n- models: [vision]\n  images: {enabled: true, strict: true}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.EffectiveImagesRunnerConfig().Enabled || cfg.Images.EffectiveAutoDownload() {
+		t.Fatalf("runner: %+v", cfg.EffectiveImagesRunnerConfig())
+	}
+	if got := cfg.ResolvePolicy(ProtocolOpenAI, "vision").Images; !got.Enabled || !got.Strict {
+		t.Fatalf("vision: %+v", got)
+	}
+	if got := cfg.ResolvePolicy(ProtocolOpenAI, "text").Images; got.Enabled || got.Strict {
+		t.Fatalf("text: %+v", got)
+	}
+}

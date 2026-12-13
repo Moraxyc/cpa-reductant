@@ -13,12 +13,16 @@ import (
 	"time"
 
 	"github.com/moraxyc/cpa-reductant/internal/config"
+	"github.com/yetone/magpie/pkg/imgmask"
 	"github.com/yetone/magpie/pkg/redact"
 )
 
 var ErrBlocked = errors.New("request blocked by redaction policy")
 
 type StatsSnapshot struct {
+	ImagesTotal            int64                     `json:"images_total"`
+	ImagesMasked           int64                     `json:"images_masked"`
+	ImagesUnread           int64                     `json:"images_unread"`
 	RequestsTotal          int64                     `json:"requests_total"`
 	RequestsMasked         int64                     `json:"requests_masked"`
 	RequestsWarned         int64                     `json:"requests_warned"`
@@ -67,6 +71,7 @@ type PolicySummary struct {
 }
 
 type Status struct {
+	Images             ImagesStatus  `json:"images"`
 	Version            string        `json:"version"`
 	StartedAt          string        `json:"started_at"`
 	UptimeSeconds      int64         `json:"uptime_seconds"`
@@ -89,31 +94,32 @@ type PreviewResult struct {
 }
 
 type engineStats struct {
-	mu                     sync.Mutex
-	requestsTotal          int64
-	requestsMasked         int64
-	requestsWarned         int64
-	requestsBlocked        int64
-	requestsError          int64
-	responsesTotal         int64
-	responsesRestored      int64
-	streamsTotal           int64
-	streamsRestored        int64
-	streamsFailed          int64
-	placeholdersRestored   int64
-	placeholdersUnresolved int64
-	bytesMaskedIn          int64
-	bytesRestoredOut       int64
-	hitsTotal              int64
-	hitsMasked             int64
-	hitsWarned             int64
-	hitsBlocked            int64
-	byKind                 map[string]int64
-	byFinder               map[string]int64
-	byProtocol             map[string]DimensionStats
-	byModel                map[string]DimensionStats
-	maskLatency            latencyTracker
-	restoreLatency         latencyTracker
+	imagesTotal, imagesMasked, imagesUnread int64
+	mu                                      sync.Mutex
+	requestsTotal                           int64
+	requestsMasked                          int64
+	requestsWarned                          int64
+	requestsBlocked                         int64
+	requestsError                           int64
+	responsesTotal                          int64
+	responsesRestored                       int64
+	streamsTotal                            int64
+	streamsRestored                         int64
+	streamsFailed                           int64
+	placeholdersRestored                    int64
+	placeholdersUnresolved                  int64
+	bytesMaskedIn                           int64
+	bytesRestoredOut                        int64
+	hitsTotal                               int64
+	hitsMasked                              int64
+	hitsWarned                              int64
+	hitsBlocked                             int64
+	byKind                                  map[string]int64
+	byFinder                                map[string]int64
+	byProtocol                              map[string]DimensionStats
+	byModel                                 map[string]DimensionStats
+	maskLatency                             latencyTracker
+	restoreLatency                          latencyTracker
 }
 
 func (s *engineStats) recordMask(protocol, model string, bytesIn int, hits []redact.Hit, blocked bool, dur time.Duration) {
@@ -264,6 +270,14 @@ func (s *engineStats) recordRestore(protocol, model string, stream bool, bytesOu
 	s.byModel = updateDim(s.byModel, model)
 }
 
+func (s *engineStats) recordImages(total, masked, unread int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.imagesTotal += int64(total)
+	s.imagesMasked += int64(masked)
+	s.imagesUnread += int64(unread)
+}
+
 func (s *engineStats) snapshot() StatsSnapshot {
 	maskLat := s.maskLatency.snapshot()
 	restoreLat := s.restoreLatency.snapshot()
@@ -271,6 +285,7 @@ func (s *engineStats) snapshot() StatsSnapshot {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := StatsSnapshot{
+		ImagesTotal: s.imagesTotal, ImagesMasked: s.imagesMasked, ImagesUnread: s.imagesUnread,
 		RequestsTotal:          s.requestsTotal,
 		RequestsMasked:         s.requestsMasked,
 		RequestsWarned:         s.requestsWarned,
@@ -324,6 +339,7 @@ type Engine struct {
 	cfg       atomic.Pointer[config.Config]
 	store     placeholderStore
 	weights   *modelDownloader
+	images    *imageRunner
 	model     *modelRunner
 	stats     engineStats
 	events    *eventRing
@@ -363,6 +379,7 @@ func New(cfg *config.Config) *Engine {
 	e := &Engine{
 		store:          magpiePlaceholderStore{},
 		weights:        weights,
+		images:         newImageRunner(cfg.EffectiveImagesRunnerConfig()),
 		model:          newModelRunnerWithWeights(cfg.EffectiveModelRunnerConfig(), weights),
 		events:         newEventRing(defaultEventRing),
 		capture:        newDebugCapture(defaultCaptureCapacity),
@@ -382,6 +399,13 @@ func (e *Engine) SetLogger(fn Logger) {
 	e.logMu.Lock()
 	e.logger = fn
 	e.logMu.Unlock()
+	if e.images != nil {
+		if fn == nil {
+			e.images.dl.SetLogger(nil)
+		} else {
+			e.images.dl.SetLogger(func(level, msg string, fields map[string]any) { fn(level, "", msg, fields) })
+		}
+	}
 	if e.model != nil {
 		if fn == nil {
 			e.model.setLogger(nil)
@@ -450,6 +474,9 @@ func (e *Engine) Update(cfg *config.Config) {
 	}
 	e.metaMu.Unlock()
 
+	if e.images != nil {
+		e.images.Configure(cfg.EffectiveImagesRunnerConfig())
+	}
 	e.cfg.Store(cfg)
 	if e.scopes != nil {
 		e.scopes.SetTTL(cfg.EffectiveScopeTTL())
@@ -478,6 +505,9 @@ func (e *Engine) Close() {
 	if e == nil {
 		return
 	}
+	if e.images != nil {
+		e.images.Close()
+	}
 	redact.FlushSent()
 	if e.alerts != nil {
 		e.alerts.Close()
@@ -489,6 +519,20 @@ func (e *Engine) Close() {
 
 func (e *Engine) Config() *config.Config {
 	return e.cfg.Load()
+}
+
+func (e *Engine) ImagesStatus() ImagesStatus {
+	if e == nil || e.images == nil {
+		return ImagesStatus{}
+	}
+	return e.images.Status()
+}
+
+func (e *Engine) TriggerOCRDownload(mirror string) (ImagesStatus, error) {
+	if e == nil || e.images == nil {
+		return ImagesStatus{}, errors.New("image runner not initialized")
+	}
+	return e.images.TriggerDownload(mirror)
 }
 
 func (e *Engine) ModelStatus() ModelStatus {
@@ -583,6 +627,7 @@ func (e *Engine) StatusWithOptions(eventLimit int, actionFilter string) Status {
 		},
 		Stats:        e.stats.snapshot(),
 		Model:        e.ModelStatus(),
+		Images:       e.ImagesStatus(),
 		Scope:        e.scopeStats(cfg.ScopeIsolation),
 		Alerts:       e.alertStatus(),
 		RecentEvents: recent,
@@ -768,10 +813,52 @@ func (e *Engine) MaskRequest(ctx context.Context, meta RequestMeta, body []byte)
 			})
 		}
 	}()
-	masked, _ := redact.MaskJSON(body, options)
+	input := body
+	var imageHitCount, imageUnread int
+	var imageErr error
+	if cfg.Images.Enabled && e.images != nil && (options.Secrets || options.Personal || len(options.Words) != 0 || len(options.Rules) != 0) {
+		var imageHits []redact.Hit
+		var total, masked int
+		var unreadErr error
+		input, imageHits, total, masked, imageUnread, unreadErr = e.images.MaskImages(body, options)
+		e.stats.recordImages(total, masked, imageUnread)
+		imageHitCount = len(imageHits)
+		hits = append(hits, imageHits...)
+		for _, h := range imageHits {
+			blocked = blocked || h.Action == redact.Block
+		}
+		if imageUnread > 0 {
+			if cfg.Images.Strict {
+				cause := ErrImageUnread
+				if errors.Is(unreadErr, imgmask.ErrNoReader) {
+					cause = ErrImageReaderUnavailable
+				}
+				imageErr = fmt.Errorf("%w: %v", cause, unreadErr)
+			}
+			e.logEvent("warn", meta.HostCallbackID, "cpa-reductant image OCR unread", map[string]any{"images_unread": imageUnread, "error": unreadErr.Error()})
+		}
+	}
+	eventHits := func() []EventHit {
+		out := toEventHits(hits)
+		for i := range out[:imageHitCount] {
+			out[i].Image = true
+		}
+		for range imageUnread {
+			out = append(out, EventHit{Kind: "IMAGE", Action: "unread", Image: true})
+		}
+		return out
+	}
+	var masked []byte
+	if imageErr == nil {
+		masked, _ = redact.MaskJSON(input, options)
+	}
+	requestErr := modelErr
+	if imageErr != nil {
+		requestErr = imageErr
+	}
 	dur := time.Since(start)
 	durMS := float64(dur.Microseconds()) / 1000.0
-	if modelErr != nil {
+	if requestErr != nil {
 		e.stats.recordMaskError(meta.Protocol, meta.Model, len(body), dur)
 		e.touchActivity()
 		ev := e.events.push(FilterEvent{
@@ -781,7 +868,8 @@ func (e *Engine) MaskRequest(ctx context.Context, meta RequestMeta, body []byte)
 			Action:     "error",
 			DurationMS: durMS,
 			Bytes:      len(body),
-			Error:      modelErr.Error(),
+			Error:      requestErr.Error(),
+			Hits:       eventHits(),
 		})
 		e.alerts.Notify(ev)
 		if captureID != 0 && e.capture != nil {
@@ -797,11 +885,14 @@ func (e *Engine) MaskRequest(ctx context.Context, meta RequestMeta, body []byte)
 				RawRequest:          rawStr,
 				RawRequestTruncated: rawTrunc,
 				RawRequestBytes:     rawBytes,
-				Error:               modelErr.Error(),
+				Error:               requestErr.Error(),
 			})
 		}
 		logLevel := "warn"
 		logMsg := "cpa-reductant strict local model unavailable"
+		if imageErr != nil {
+			logMsg = "cpa-reductant strict image redaction rejected request"
+		}
 		if errors.Is(modelErr, context.Canceled) {
 			logLevel = "debug"
 			logMsg = "cpa-reductant request redaction canceled"
@@ -809,9 +900,9 @@ func (e *Engine) MaskRequest(ctx context.Context, meta RequestMeta, body []byte)
 		e.logEvent(logLevel, meta.HostCallbackID, logMsg, map[string]any{
 			"protocol": meta.Protocol,
 			"model":    meta.Model,
-			"error":    modelErr.Error(),
+			"error":    requestErr.Error(),
 		})
-		return nil, modelErr
+		return nil, requestErr
 	}
 
 	e.stats.recordMask(meta.Protocol, meta.Model, len(body), hits, blocked, dur)
@@ -860,7 +951,7 @@ func (e *Engine) MaskRequest(ctx context.Context, meta RequestMeta, body []byte)
 		Action:     action,
 		DurationMS: durMS,
 		Bytes:      len(body),
-		Hits:       toEventHits(hits),
+		Hits:       eventHits(),
 	})
 	e.alerts.Notify(ev)
 
@@ -886,6 +977,9 @@ func (e *Engine) MaskRequest(ctx context.Context, meta RequestMeta, body []byte)
 			MaskedRequestTruncated: maskedTrunc,
 			MaskedRequestBytes:     maskedBytes,
 			Replacements:           resolveCaptureReplacements(hits, cfg.Shape),
+		}
+		for i := range entry.Replacements[:imageHitCount] {
+			entry.Replacements[i].Image = true
 		}
 		if blocked {
 			entry.Error = ErrBlocked.Error()

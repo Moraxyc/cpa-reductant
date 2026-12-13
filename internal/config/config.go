@@ -39,6 +39,7 @@ const (
 	ModelProviderHTTP   = "http"
 	ModelFormatGeneric  = "generic"
 	ModelFormatPresidio = "presidio"
+	EnvOCRDir           = "CPA_REDUCTANT_OCR_DIR"
 	EnvModelDir         = "CPA_REDUCTANT_MODEL_DIR"
 	EnvKeyPath          = "CPA_REDUCTANT_KEY_PATH"
 
@@ -62,6 +63,44 @@ var supportedProtocols = []string{
 	ProtocolOpenAIImage,
 	ProtocolOpenAISpeech,
 	ProtocolOpenAIVideo,
+}
+
+type ImagesConfig struct {
+	Enabled      bool   `yaml:"enabled"`
+	Strict       bool   `yaml:"strict"`
+	AutoDownload *bool  `yaml:"auto_download"`
+	Dir          string `yaml:"dir"`
+	Mirror       string `yaml:"mirror"`
+}
+
+func (i ImagesConfig) EffectiveAutoDownload() bool { return i.AutoDownload == nil || *i.AutoDownload }
+
+func (i ImagesConfig) EffectiveDir() string {
+	for _, raw := range []string{i.Dir, os.Getenv(EnvOCRDir)} {
+		if dir := strings.TrimSpace(raw); dir != "" {
+			return filepath.Clean(dir)
+		}
+	}
+	dir, err := os.UserCacheDir()
+	if err != nil || strings.TrimSpace(dir) == "" {
+		return ""
+	}
+	return filepath.Join(dir, PluginID, "models", "pp-ocr")
+}
+
+func (i ImagesConfig) Validate() error {
+	if mirror := strings.TrimSpace(i.Mirror); mirror != "" {
+		u, err := url.Parse(mirror)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+			return fmt.Errorf("images.mirror must be a valid http/https URL")
+		}
+	}
+	return nil
+}
+
+type ImagesPolicyOverride struct {
+	Enabled *bool `yaml:"enabled" json:"enabled,omitempty"`
+	Strict  *bool `yaml:"strict" json:"strict,omitempty"`
 }
 
 type ModelConfig struct {
@@ -232,18 +271,19 @@ func (m *ModelPolicyOverride) Validate() error {
 }
 
 type PolicyFields struct {
-	Secrets      *bool                `yaml:"secrets" json:"secrets,omitempty"`
-	Personal     *bool                `yaml:"personal" json:"personal,omitempty"`
-	Kinds        map[string]bool      `yaml:"kinds" json:"kinds,omitempty"`
-	Words        []string             `yaml:"words" json:"words,omitempty"`
-	WordsAnyCase *bool                `yaml:"words_any_case" json:"words_any_case,omitempty"`
-	WordsWhole   *bool                `yaml:"words_whole" json:"words_whole,omitempty"`
-	Rules        []RuleConfig         `yaml:"rules" json:"rules,omitempty"`
-	Actions      map[string]string    `yaml:"actions" json:"actions,omitempty"`
-	Allow        []string             `yaml:"allow" json:"allow,omitempty"`
-	Shape        *bool                `yaml:"shape" json:"shape,omitempty"`
-	BlockTerms   *bool                `yaml:"block_terms" json:"block_terms,omitempty"`
-	Model        *ModelPolicyOverride `yaml:"model" json:"model,omitempty"`
+	Secrets      *bool                 `yaml:"secrets" json:"secrets,omitempty"`
+	Personal     *bool                 `yaml:"personal" json:"personal,omitempty"`
+	Kinds        map[string]bool       `yaml:"kinds" json:"kinds,omitempty"`
+	Words        []string              `yaml:"words" json:"words,omitempty"`
+	WordsAnyCase *bool                 `yaml:"words_any_case" json:"words_any_case,omitempty"`
+	WordsWhole   *bool                 `yaml:"words_whole" json:"words_whole,omitempty"`
+	Rules        []RuleConfig          `yaml:"rules" json:"rules,omitempty"`
+	Actions      map[string]string     `yaml:"actions" json:"actions,omitempty"`
+	Allow        []string              `yaml:"allow" json:"allow,omitempty"`
+	Shape        *bool                 `yaml:"shape" json:"shape,omitempty"`
+	BlockTerms   *bool                 `yaml:"block_terms" json:"block_terms,omitempty"`
+	Images       *ImagesPolicyOverride `yaml:"images" json:"images,omitempty"`
+	Model        *ModelPolicyOverride  `yaml:"model" json:"model,omitempty"`
 }
 
 func (p PolicyFields) Validate() error {
@@ -358,6 +398,7 @@ type Config struct {
 	ScopeIsolation  bool              `yaml:"scope_isolation"`
 	ScopeTTLSeconds int               `yaml:"scope_ttl_seconds"`
 	Alerts          AlertConfig       `yaml:"alerts"`
+	Images          ImagesConfig      `yaml:"images"`
 	Model           ModelConfig       `yaml:"model"`
 	Policies        []PolicyOverride  `yaml:"policies"`
 }
@@ -530,6 +571,9 @@ func (c *Config) validate() error {
 	if err := c.Alerts.Validate(); err != nil {
 		return err
 	}
+	if err := c.Images.Validate(); err != nil {
+		return err
+	}
 	if err := c.Model.Validate(); err != nil {
 		return err
 	}
@@ -560,6 +604,20 @@ func (c *Config) validate() error {
 		}
 	}
 	return nil
+}
+
+func (c *Config) EffectiveImagesRunnerConfig() ImagesConfig {
+	if c == nil {
+		return ImagesConfig{}
+	}
+	images := c.Images
+	for _, p := range c.Policies {
+		if p.Images != nil && p.Images.Enabled != nil && *p.Images.Enabled {
+			images.Enabled = true
+			break
+		}
+	}
+	return images
 }
 
 // EffectiveModelRunnerConfig returns the ModelConfig used to initialize the
@@ -669,6 +727,14 @@ func (c *Config) ApplyOverride(ov PolicyFields) *Config {
 	}
 	if ov.BlockTerms != nil {
 		out.BlockTerms = *ov.BlockTerms
+	}
+	if ov.Images != nil {
+		if ov.Images.Enabled != nil {
+			out.Images.Enabled = *ov.Images.Enabled
+		}
+		if ov.Images.Strict != nil {
+			out.Images.Strict = *ov.Images.Strict
+		}
 	}
 	if ov.Model != nil {
 		if ov.Model.Enabled != nil {
@@ -834,7 +900,8 @@ func Metadata() pluginapi.Metadata {
 			{Name: "scope_ttl_seconds", Type: pluginapi.ConfigFieldTypeNumber, Description: "Retention TTL in seconds for per-CallerScope tracked placeholders when scope_isolation is enabled (default: 86400)"},
 			{Name: "alerts", Type: pluginapi.ConfigFieldTypeObject, Description: "Zero-plaintext async webhook alerts ({webhook_url, events: [block|warn|error], timeout_ms, headers})"},
 			{Name: "model", Type: pluginapi.ConfigFieldTypeObject, Description: "PII NER model (local astrlink-guard or remote http/presidio): fields: enabled, provider (astrlink-guard|http), endpoint, format (generic|presidio), language, headers, auto_download, name, dir, min_score, strict, wait_ms, mirror"},
-			{Name: "policies", Type: pluginapi.ConfigFieldTypeArray, Description: "Per-model / per-protocol policy overrides matched in order ({name, models, exclude_models, protocols, secrets, personal, kinds, words, rules, actions, allow, shape, block_terms, model})"},
+			{Name: "images", Type: pluginapi.ConfigFieldTypeObject, Description: "Inline image OCR (opt-in): enabled, strict, auto_download, dir, mirror"},
+			{Name: "policies", Type: pluginapi.ConfigFieldTypeArray, Description: "Per-model / per-protocol policy overrides matched in order ({name, models, exclude_models, protocols, secrets, personal, kinds, words, rules, actions, allow, shape, block_terms, model, images})"},
 		},
 	}
 }

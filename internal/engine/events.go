@@ -22,6 +22,7 @@ type RequestMeta struct {
 
 // EventHit is a sanitized record of a single matched item (never holds plaintext).
 type EventHit struct {
+	Image       bool   `json:"image,omitempty"`
 	Kind        string `json:"kind"`
 	By          string `json:"by,omitempty"`
 	Action      string `json:"action"`

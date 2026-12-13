@@ -35,8 +35,8 @@ func TestManagementStatusAndPreview(t *testing.T) {
 		t.Fatalf("management.register: %v", err)
 	}
 	mgmtReg := routesResp.(pluginapi.ManagementRegistrationResponse)
-	if len(mgmtReg.Routes) != 8 || len(mgmtReg.Resources) != 1 {
-		t.Fatalf("expected 8 authenticated management routes and 1 resource portal route, got routes=%#v resources=%#v", mgmtReg.Routes, mgmtReg.Resources)
+	if len(mgmtReg.Routes) != 9 || len(mgmtReg.Resources) != 1 {
+		t.Fatalf("expected 9 authenticated management routes and 1 resource portal route, got routes=%#v resources=%#v", mgmtReg.Routes, mgmtReg.Resources)
 	}
 	for _, r := range mgmtReg.Routes {
 		if r.Menu != "" {
@@ -507,6 +507,39 @@ func TestDebugCaptureStreamingInProgressVisible(t *testing.T) {
 	}
 	if len(finalSnap.Entries) != 1 || finalSnap.Entries[0].Status != "done" || !strings.Contains(finalSnap.Entries[0].RestoredResponse, "tail") {
 		t.Fatalf("expected final done capture with tail chunk, got %+v", finalSnap)
+	}
+}
+
+func TestManagementImagesDownloadRoute(t *testing.T) {
+	dir := t.TempDir()
+	for _, f := range []string{"det.onnx", "rec.onnx", "rec.yml"} {
+		if err := os.WriteFile(filepath.Join(dir, f), []byte("synthetic"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := NewPlugin(engine.New(&config.Config{Images: config.ImagesConfig{Dir: dir}}), newFakeHost(nil))
+	defer p.Shutdown()
+	for _, tc := range []struct {
+		body string
+		want int
+	}{{"", 200}, {`{"mirror":"ftp://example.org"}`, 400}, {`{`, 400}} {
+		raw, err := p.Dispatch(pluginabi.MethodManagementHandle, mustJSON(t, pluginapi.ManagementRequest{Method: http.MethodPost, Path: "/v0/management" + managementImagesDownloadPath, Body: []byte(tc.body)}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp := raw.(pluginapi.ManagementResponse)
+		if resp.StatusCode != tc.want || resp.Headers.Get("Cache-Control") != "no-store" {
+			t.Fatalf("response=%+v", resp)
+		}
+		if tc.want == 200 {
+			var st engine.ImagesStatus
+			if err := json.Unmarshal(resp.Body, &st); err != nil {
+				t.Fatal(err)
+			}
+			if !st.Installed || st.Downloading || st.Layout != "flat" || st.Enabled || st.PPOCRName != "PP-OCRv6" {
+				t.Fatalf("status=%+v", st)
+			}
+		}
 	}
 }
 

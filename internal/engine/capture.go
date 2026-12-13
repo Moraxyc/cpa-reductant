@@ -24,6 +24,7 @@ const (
 // CaptureReplacement records one detected sensitive value together with its
 // resolved plaintext (for masked/blocked items) and emitted placeholder/stand-in.
 type CaptureReplacement struct {
+	Image       bool   `json:"image,omitempty"`
 	Kind        string `json:"kind"`
 	By          string `json:"by,omitempty"`
 	Action      string `json:"action"`

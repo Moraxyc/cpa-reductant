@@ -173,7 +173,7 @@ func classifyContextOrModelError(ctx context.Context, err error) (status int, co
 	if errors.Is(err, context.Canceled) {
 		return statusClientClosedRequest, pluginabi.ErrorCodeConnectionLifecycle, true
 	}
-	if errors.Is(err, engine.ErrModelUnavailable) {
+	if errors.Is(err, engine.ErrModelUnavailable) || errors.Is(err, engine.ErrImageReaderUnavailable) {
 		return http.StatusServiceUnavailable, pluginabi.ErrorCodeRequestScoped, true
 	}
 	return 0, "", false

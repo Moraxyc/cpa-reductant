@@ -48,20 +48,10 @@ func versionedModelDir(dir string) string {
 	return filepath.Join(dir, guard.Rev[:12])
 }
 
-func modelInstalled(dir string) bool {
-	_, ok := resolveModelDir(dir)
-	return ok
-}
-
-// resolveModelDir locates the directory containing the model weights: first
+// resolveModelDirWithLayout locates the directory containing the model weights: first
 // checking the pinned revision subdirectory (<dir>/<rev[:12]>, matching
 // Magpie's layout and ensuring exact pinned byte sizes), then falling back to
 // flat files directly inside <dir> for manual placement.
-func resolveModelDir(dir string) (string, bool) {
-	resolved, _, ok := resolveModelDirWithLayout(dir)
-	return resolved, ok
-}
-
 func resolveModelDirWithLayout(dir string) (string, string, bool) {
 	if dir == "" {
 		return "", "missing", false
@@ -114,6 +104,10 @@ func modelDirStamp(dir string) string {
 }
 
 type modelDownloader struct {
+	*weightDownloader[guard.PinnedFile]
+}
+
+type weightDownloader[F any] struct {
 	mu          sync.Mutex
 	cancel      context.CancelFunc
 	wg          sync.WaitGroup
@@ -123,29 +117,28 @@ type modelDownloader struct {
 	total       int64
 	done        atomic.Int64
 
-	client    *http.Client
-	files     []guard.PinnedFile
-	stallWait time.Duration
-	urlsFor   func(mirror string, f guard.PinnedFile) []string
-	logFn     func(level, msg string, fields map[string]any)
+	client                    *http.Client
+	files                     []F
+	name, component, revision string
+	resolve                   func(string) (string, string, bool)
+	fileInfo                  func(F) (name string, size int64, sha string)
+	stallWait                 time.Duration
+	urlsFor                   func(mirror string, f F) []string
+	logFn                     func(level, msg string, fields map[string]any)
 }
 
-func (d *modelDownloader) SetLogger(fn func(level, msg string, fields map[string]any)) {
+func (d *weightDownloader[F]) SetLogger(fn func(level, msg string, fields map[string]any)) {
 	d.mu.Lock()
 	d.logFn = fn
 	d.mu.Unlock()
 }
 
-func (d *modelDownloader) Resolve(dir string) (string, string, bool) {
-	return resolveModelDirWithLayout(dir)
+func (d *weightDownloader[F]) Resolve(dir string) (string, string, bool) {
+	return d.resolve(dir)
 }
 
 func (d *modelDownloader) Stamp(dir string) string {
 	return modelDirStamp(dir)
-}
-
-func (d *modelDownloader) Status() (downloading bool, done, total int64, errStr string) {
-	return d.status()
 }
 
 func (d *modelDownloader) Trigger(cfg config.ModelConfig, mirrorOverride string, onReady func(dir string)) error {
@@ -174,7 +167,7 @@ func (d *modelDownloader) Trigger(cfg config.ModelConfig, mirrorOverride string,
 	return nil
 }
 
-func (d *modelDownloader) logf(level, msg string, fields map[string]any) {
+func (d *weightDownloader[F]) logf(level, msg string, fields map[string]any) {
 	d.mu.Lock()
 	fn := d.logFn
 	d.mu.Unlock()
@@ -185,16 +178,23 @@ func (d *modelDownloader) logf(level, msg string, fields map[string]any) {
 	log.Printf("cpa-reductant: %s", msg)
 }
 
-func newModelDownloader() *modelDownloader {
+func downloadClient() *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.Proxy = http.ProxyFromEnvironment
 	tr.ResponseHeaderTimeout = 60 * time.Second
-	return &modelDownloader{
-		client:    &http.Client{Transport: tr},
+	return &http.Client{Transport: tr}
+}
+
+func newModelDownloader() *modelDownloader {
+	return &modelDownloader{&weightDownloader[guard.PinnedFile]{
+		client: downloadClient(),
+		name:   "astrlink-guard", component: "model_downloader", revision: guard.Rev[:12],
+		resolve:   resolveModelDirWithLayout,
+		fileInfo:  func(f guard.PinnedFile) (string, int64, string) { return filepath.Base(f.Path), f.Size, f.SHA },
 		files:     guard.PinnedFiles,
 		stallWait: downloadStallWait,
 		urlsFor:   defaultModelURLs,
-	}
+	}}
 }
 
 func defaultModelURLs(mirror string, f guard.PinnedFile) []string {
@@ -224,15 +224,16 @@ func mirrorBaseURL(mirror string) string {
 	return m + repoPath + "/"
 }
 
-func (d *modelDownloader) totalSize() int64 {
+func (d *weightDownloader[F]) totalSize() int64 {
 	var total int64
 	for _, f := range d.files {
-		total += f.Size
+		_, size, _ := d.fileInfo(f)
+		total += size
 	}
 	return total
 }
 
-func (d *modelDownloader) status() (downloading bool, done, total int64, errStr string) {
+func (d *weightDownloader[F]) Status() (downloading bool, done, total int64, errStr string) {
 	d.mu.Lock()
 	downloading = d.cancel != nil
 	total = d.total
@@ -242,7 +243,7 @@ func (d *modelDownloader) status() (downloading bool, done, total int64, errStr 
 	return downloading, done, total, errStr
 }
 
-func (d *modelDownloader) Reset() {
+func (d *weightDownloader[F]) Reset() {
 	d.Cancel()
 	d.mu.Lock()
 	d.lastErr = ""
@@ -252,7 +253,7 @@ func (d *modelDownloader) Reset() {
 	d.mu.Unlock()
 }
 
-func (d *modelDownloader) Cancel() {
+func (d *weightDownloader[F]) Cancel() {
 	d.mu.Lock()
 	cancel := d.cancel
 	d.mu.Unlock()
@@ -262,16 +263,16 @@ func (d *modelDownloader) Cancel() {
 	d.wg.Wait()
 }
 
-func (d *modelDownloader) EnsureAsync(dir, mirror string, onReady func()) {
+func (d *weightDownloader[F]) EnsureAsync(dir, mirror string, onReady func()) {
 	d.startAsync(dir, mirror, false, onReady)
 }
 
-func (d *modelDownloader) ForceAsync(dir, mirror string, onReady func()) {
+func (d *weightDownloader[F]) ForceAsync(dir, mirror string, onReady func()) {
 	d.startAsync(dir, mirror, true, onReady)
 }
 
-func (d *modelDownloader) startAsync(dir, mirror string, force bool, onReady func()) {
-	if dir == "" || modelInstalled(dir) {
+func (d *weightDownloader[F]) startAsync(dir, mirror string, force bool, onReady func()) {
+	if _, _, installed := d.Resolve(dir); dir == "" || installed {
 		return
 	}
 	d.mu.Lock()
@@ -293,10 +294,10 @@ func (d *modelDownloader) startAsync(dir, mirror string, force bool, onReady fun
 	d.wg.Add(1)
 	d.mu.Unlock()
 
-	d.logf("info", fmt.Sprintf("downloading astrlink-guard (%s)", guard.Rev[:12]), map[string]any{
-		"component": "model_downloader",
-		"rev":       guard.Rev[:12],
-		"dir":       versionedModelDir(dir),
+	d.logf("info", fmt.Sprintf("downloading %s (%s)", d.name, d.revision), map[string]any{
+		"component": d.component,
+		"rev":       d.revision,
+		"dir":       filepath.Join(dir, d.revision),
 	})
 	go func() {
 		defer d.wg.Done()
@@ -312,14 +313,14 @@ func (d *modelDownloader) startAsync(dir, mirror string, force bool, onReady fun
 			} else {
 				d.lastErr = err.Error()
 				logLevel = "warn"
-				logMsg = fmt.Sprintf("astrlink-guard download failed: %v", err)
-				logFields = map[string]any{"component": "model_downloader", "error": err.Error()}
+				logMsg = fmt.Sprintf("%s download failed: %v", d.name, err)
+				logFields = map[string]any{"component": d.component, "error": err.Error()}
 			}
 		} else {
 			d.lastErr = ""
 			logLevel = "info"
-			logMsg = "astrlink-guard weights ready"
-			logFields = map[string]any{"component": "model_downloader", "dir": versionedModelDir(dir)}
+			logMsg = d.name + " weights ready"
+			logFields = map[string]any{"component": d.component, "dir": filepath.Join(dir, d.revision)}
 		}
 		d.mu.Unlock()
 		if logMsg != "" {
@@ -331,24 +332,27 @@ func (d *modelDownloader) startAsync(dir, mirror string, force bool, onReady fun
 	}()
 }
 
-func (d *modelDownloader) install(ctx context.Context, rootDir, mirror string) error {
-	targetDir := versionedModelDir(rootDir)
+func (d *weightDownloader[F]) install(ctx context.Context, rootDir, mirror string) error {
+	targetDir := filepath.Join(rootDir, d.revision)
 	if err := os.MkdirAll(targetDir, 0o755); err != nil {
 		return err
 	}
 	var base int64
 	for _, f := range d.files {
-		dst := filepath.Join(targetDir, filepath.Base(f.Path))
-		if fi, err := os.Stat(dst); err == nil && fi.Size() == f.Size {
-			if ok, _ := verifyFileSHA(dst, f.SHA); ok {
-				base += f.Size
+		name, size, sha := d.fileInfo(f)
+		dst := filepath.Join(targetDir, name)
+		if fi, err := os.Stat(dst); err == nil && fi.Size() == size {
+			if ok, _ := verifyFileSHA(dst, sha); ok {
+				base += size
 				d.done.Store(base)
 				continue
 			}
 		}
 		var fileDone atomic.Int64
 		stopProg := make(chan struct{})
+		progStopped := make(chan struct{})
 		go func(offset int64) {
+			defer close(progStopped)
 			t := time.NewTicker(200 * time.Millisecond)
 			defer t.Stop()
 			for {
@@ -360,15 +364,16 @@ func (d *modelDownloader) install(ctx context.Context, rootDir, mirror string) e
 				}
 			}
 		}(base)
-		err := d.fetchWithFallback(ctx, d.urlsFor(mirror, f), dst, f.Size, f.SHA, &fileDone)
+		err := d.fetchWithFallback(ctx, d.urlsFor(mirror, f), dst, size, sha, &fileDone)
 		close(stopProg)
+		<-progStopped
 		if err != nil {
-			return fmt.Errorf("download %s: %w", filepath.Base(f.Path), err)
+			return fmt.Errorf("download %s: %w", name, err)
 		}
-		base += f.Size
+		base += size
 		d.done.Store(base)
 	}
-	removeOldModelRevs(rootDir, guard.Rev[:12])
+	removeOldModelRevs(rootDir, d.revision)
 	return nil
 }
 
@@ -397,7 +402,7 @@ func isHexRevisionDir(name string) bool {
 	return true
 }
 
-func (d *modelDownloader) fetchWithFallback(ctx context.Context, urls []string, dst string, size int64, wantSHA string, done *atomic.Int64) error {
+func (d *weightDownloader[F]) fetchWithFallback(ctx context.Context, urls []string, dst string, size int64, wantSHA string, done *atomic.Int64) error {
 	var errs []error
 	for _, rawURL := range urls {
 		if ctx.Err() != nil {
@@ -412,7 +417,7 @@ func (d *modelDownloader) fetchWithFallback(ctx context.Context, urls []string, 
 	return errors.Join(errs...)
 }
 
-func (d *modelDownloader) fetchOne(ctx context.Context, rawURL, dst string, size int64, wantSHA string, done *atomic.Int64) error {
+func (d *weightDownloader[F]) fetchOne(ctx context.Context, rawURL, dst string, size int64, wantSHA string, done *atomic.Int64) error {
 	part := dst + ".part"
 	have := int64(0)
 	if fi, err := os.Stat(part); err == nil {
@@ -444,7 +449,7 @@ func (d *modelDownloader) fetchOne(ctx context.Context, rawURL, dst string, size
 	return os.Rename(part, dst)
 }
 
-func (d *modelDownloader) downloadRange(ctx context.Context, rawURL, part string, from int64, done *atomic.Int64) (int64, error) {
+func (d *weightDownloader[F]) downloadRange(ctx context.Context, rawURL, part string, from int64, done *atomic.Int64) (int64, error) {
 	reqCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 

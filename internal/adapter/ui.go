@@ -82,6 +82,14 @@ func (d uiViewData) Tf(key string, kv ...any) string {
 	return d.tr.Tf(key, kv...)
 }
 
+func (d uiViewData) ImagesDownloadPercent() float64 {
+	s := d.Status.Images
+	if s.DownloadTotal <= 0 {
+		return 0
+	}
+	return min(100, float64(s.DownloadDone)*100/float64(s.DownloadTotal))
+}
+
 func (d uiViewData) PhaseLabel(p string) string {
 	switch strings.ToLower(p) {
 	case "request", "response", "stream", "model":

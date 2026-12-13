@@ -1,7 +1,12 @@
 package adapter
 
 import (
+	"bytes"
+	"encoding/base64"
 	"encoding/json"
+	"github.com/yetone/magpie/pkg/imgmask"
+	"image"
+	"image/png"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -13,6 +18,104 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
+
+const adapterOCRTerm = "syntheticAdapterImageTerm"
+
+type adapterOCRReader struct{}
+
+func (adapterOCRReader) Name() string { return "test OCR" }
+func (adapterOCRReader) Read(*image.RGBA) ([]imgmask.Line, error) {
+	return []imgmask.Line{{{Text: adapterOCRTerm, Box: image.Rect(2, 2, 200, 26)}}}, nil
+}
+
+func adapterImageBody(t *testing.T, data string) []byte {
+	t.Helper()
+	return []byte(`{"model":"vision","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,` + data + `"}}]}]}`)
+}
+
+func adapterPNG(t *testing.T) string {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 220, 30))); err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(buf.Bytes())
+}
+
+func adapterImageCases(t *testing.T) []struct {
+	name   string
+	strict bool
+	reader imgmask.Engine
+	data   string
+	status int
+	code   string
+} {
+	return []struct {
+		name   string
+		strict bool
+		reader imgmask.Engine
+		data   string
+		status int
+		code   string
+	}{
+		{"masked", true, adapterOCRReader{}, adapterPNG(t), 0, ""},
+		{"passthrough", false, nil, "broken", 0, ""},
+		{"no reader", true, nil, "broken", 503, pluginabi.ErrorCodeRequestScoped},
+		{"unread", true, adapterOCRReader{}, "broken", 400, "image_redaction_unread"},
+	}
+}
+
+func adapterImageConfig(t *testing.T, strict bool) *config.Config {
+	no := false
+	return &config.Config{Words: []string{adapterOCRTerm}, Images: config.ImagesConfig{Enabled: true, Strict: strict, AutoDownload: &no, Dir: t.TempDir()}}
+}
+
+func TestInterceptorImageOCR(t *testing.T) {
+	for _, tc := range adapterImageCases(t) {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(imgmask.SetEngine(tc.reader))
+			e := engine.New(adapterImageConfig(t, tc.strict))
+			p := NewPlugin(e, newFakeHost(nil))
+			defer p.Shutdown()
+			body := adapterImageBody(t, tc.data)
+			raw, err := p.Dispatch(pluginabi.MethodRequestInterceptBefore, mustJSON(t, requestInterceptRequest{RequestInterceptRequest: pluginapi.RequestInterceptRequest{
+				RequestID: "image-request", SourceFormat: config.ProtocolOpenAI, Model: "vision", RequestedModel: "vision", Body: body, Metadata: map[string]any{requestPathMetadataKey: "/v1/chat/completions"},
+			}}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := raw.(pluginapi.RequestInterceptResponse)
+			if tc.status != 0 {
+				if !before.Terminate || before.StatusCode != tc.status || !bytes.Contains(before.ResponseBody, []byte(tc.code)) {
+					t.Fatalf("response=%+v", before)
+				}
+				return
+			}
+			if before.Terminate {
+				t.Fatalf("response=%+v", before)
+			}
+			if tc.reader == nil {
+				if len(before.Body) > 0 && !bytes.Equal(body, before.Body) {
+					t.Fatal("unread image changed")
+				}
+				return
+			}
+			if len(before.Body) == 0 || bytes.Contains(before.Body, []byte(tc.data)) {
+				t.Fatal("image not masked")
+			}
+			hit := e.Status().RecentEvents[0].Hits[0]
+			raw, err = p.Dispatch(pluginabi.MethodResponseInterceptAfter, mustJSON(t, responseInterceptRequest{ResponseInterceptRequest: pluginapi.ResponseInterceptRequest{
+				Kind: pluginapi.ResponseInterceptKindExecution, RequestID: "image-request", SourceFormat: config.ProtocolOpenAI, Model: "vision", ResponseHeaders: http.Header{"Content-Type": {"application/json"}}, Body: mustJSON(t, map[string]string{"text": hit.Placeholder}),
+			}}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out := raw.(pluginapi.ResponseInterceptResponse).Body; !bytes.Contains(out, []byte(adapterOCRTerm)) {
+				t.Fatalf("not restored: %s", out)
+			}
+		})
+	}
+}
 
 func TestInterceptorFallbackCountTokensGeminiAndNoOps(t *testing.T) {
 	term := "SYNTHETIC-INTERCEPT-TERM"

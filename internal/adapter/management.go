@@ -15,13 +15,14 @@ import (
 )
 
 const (
-	managementBasePath          = "/v0/management"
-	managementStatusPath        = "/cpa-reductant/status"
-	managementMetricsPath       = "/cpa-reductant/metrics"
-	managementUIPath            = "/cpa-reductant/ui"
-	managementPreviewPath       = "/cpa-reductant/preview"
-	managementDebugCapturePath  = "/cpa-reductant/debug/capture"
-	managementModelDownloadPath = "/cpa-reductant/model/download"
+	managementBasePath           = "/v0/management"
+	managementStatusPath         = "/cpa-reductant/status"
+	managementMetricsPath        = "/cpa-reductant/metrics"
+	managementUIPath             = "/cpa-reductant/ui"
+	managementPreviewPath        = "/cpa-reductant/preview"
+	managementDebugCapturePath   = "/cpa-reductant/debug/capture"
+	managementImagesDownloadPath = "/cpa-reductant/images/download"
+	managementModelDownloadPath  = "/cpa-reductant/model/download"
 
 	resourceBasePath   = "/v0/resource/plugins/" + config.PluginID
 	resourceUIPath     = "/ui"
@@ -71,6 +72,7 @@ func managementRegistrationResponse() pluginapi.ManagementRegistrationResponse {
 				Path:        managementModelDownloadPath,
 				Description: "Trigger async download of local PII model weights into configured model directory",
 			},
+			{Method: http.MethodPost, Path: managementImagesDownloadPath, Description: "Trigger async download of PP-OCRv6 weights"},
 		},
 		Resources: []pluginapi.ResourceRoute{
 			{
@@ -211,7 +213,7 @@ func (p *Plugin) handleManagement(req managementRequest) pluginapi.ManagementRes
 		return noStoreJSONManagementResponse(http.StatusOK, snap)
 	case method == http.MethodDelete && path == managementDebugCapturePath:
 		return noStoreJSONManagementResponse(http.StatusOK, p.engine.ClearDebugCapture())
-	case method == http.MethodPost && path == managementModelDownloadPath:
+	case method == http.MethodPost && (path == managementModelDownloadPath || path == managementImagesDownloadPath):
 		var body struct {
 			Mirror string `json:"mirror"`
 		}
@@ -219,6 +221,13 @@ func (p *Plugin) handleManagement(req managementRequest) pluginapi.ManagementRes
 			if err := json.Unmarshal(req.Body, &body); err != nil {
 				return noStoreJSONManagementResponse(http.StatusBadRequest, map[string]string{"error": "invalid JSON body"})
 			}
+		}
+		if path == managementImagesDownloadPath {
+			st, err := p.engine.TriggerOCRDownload(body.Mirror)
+			if err != nil {
+				return noStoreJSONManagementResponse(http.StatusBadRequest, map[string]string{"error": err.Error()})
+			}
+			return noStoreJSONManagementResponse(http.StatusOK, st)
 		}
 		st, err := p.engine.TriggerModelDownload(body.Mirror)
 		if err != nil {

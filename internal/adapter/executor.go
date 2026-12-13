@@ -50,6 +50,9 @@ func (p *Plugin) prepareModelRequest(request executorRequest, stream bool) (mode
 		CallerScope:    callerScope,
 	}, body)
 	if err != nil {
+		if errors.Is(err, engine.ErrImageUnread) {
+			return modelRequest{}, pluginabi.NewError("image_redaction_unread", err.Error(), http.StatusBadRequest)
+		}
 		if errors.Is(err, engine.ErrBlocked) {
 			return modelRequest{}, pluginabi.NewError("redaction_blocked", err.Error(), http.StatusBadRequest)
 		}

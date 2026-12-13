@@ -52,6 +52,7 @@
         {{else if .Status.Policy.KeyPathActive}}{{.T "policy.key_persisted"}}
         {{else}}{{.T "policy.key_failed"}}{{end}}
       </span>
+      <span class="chip"><strong>{{.T "images.title"}}:</strong> {{if .Status.Images.Downloading}}{{.Tf "model.downloading_badge" "percent" (printf "%.0f" .ImagesDownloadPercent)}}{{else if not .Status.Images.Enabled}}{{.T "model.disabled"}}{{else if .Status.Images.Reader}}{{.Status.Images.Reader}}{{else}}{{.T "images.no_reader"}}{{end}}</span>
       <span class="chip"><strong>{{.T "policy.model"}}:</strong>
         {{if not .Status.Model.Enabled}}{{.T "model.disabled"}}
         {{else if .Status.Model.Loaded}}{{.Status.Model.Name}} · {{.Tf "model.loaded" "count" .Status.Model.Cores}}
@@ -93,6 +94,31 @@
       <div class="bar-track" style="margin-top:4px"><div class="bar-fill" style="width:{{printf "%.1f" .DownloadPercent}}%"></div></div>
     </div>
     {{end}}
+    </div>
+  </div>
+
+  <div class="card" data-fold="images">
+    <div class="card-head">
+      <button class="fold-btn" type="button" aria-expanded="true">
+        <span class="fold-arrow" aria-hidden="true"></span>
+        <span class="fold-label">{{.T "images.title"}} ({{.Status.Images.PPOCRName}})</span>
+      </button>
+      <span class="badge {{if .Status.Images.Downloading}}badge-amber{{else if .Status.Images.Reader}}badge-green{{else if .Status.Images.Enabled}}badge-amber{{else}}badge-muted{{end}}">{{if .Status.Images.Downloading}}{{.Tf "model.downloading_badge" "percent" (printf "%.0f" .ImagesDownloadPercent)}}{{else if not .Status.Images.Enabled}}{{.T "model.disabled"}}{{else if .Status.Images.Reader}}{{.Status.Images.Reader}}{{else}}{{.T "images.no_reader"}}{{end}}</span>
+    </div>
+    <div class="card-body">
+      <div class="kv-grid">
+        <div class="kv-item"><div class="kv-label">{{.T "images.reader"}}</div><div class="kv-val">{{.Status.Images.Reader}}</div></div>
+        <div class="kv-item"><div class="kv-label">{{.T "images.system_reader"}}</div><div class="kv-val">{{.Status.Images.SystemReader}}</div></div>
+        <div class="kv-item"><div class="kv-label">{{.T "model.directory"}}</div><div class="kv-val">{{.Status.Images.Dir}}</div></div>
+        <div class="kv-item"><div class="kv-label">{{.T "model.loaded_path"}}</div><div class="kv-val">{{.Status.Images.ResolvedDir}} ({{.Status.Images.Layout}}) · {{.Status.Images.Revision}}</div></div>
+        <div class="kv-item"><div class="kv-label">{{.T "model.settings"}}</div><div class="kv-val">enabled={{.Status.Images.Enabled}} · auto_download={{.Status.Images.AutoDownload}} · strict={{.Status.Images.Strict}}</div></div>
+        <div class="kv-item"><div class="kv-label">{{.T "images.counts"}}</div><div class="kv-val">{{.Status.Stats.ImagesTotal}} / {{.Status.Stats.ImagesMasked}} / {{.Status.Stats.ImagesUnread}}</div></div>
+      </div>
+      {{if .Status.Images.Downloading}}
+      <div class="bar-head"><span class="sub">{{.T "model.fetching"}}</span><span class="mono">{{fmtBytes64 .Status.Images.DownloadDone}} / {{fmtBytes64 .Status.Images.DownloadTotal}}</span></div>
+      <div class="bar-track"><div class="bar-fill" style="width:{{printf "%.1f" .ImagesDownloadPercent}}%"></div></div>
+      {{end}}
+      {{if .Status.Images.DownloadError}}<div class="err-box">{{.Tf "model.download_error" "error" .Status.Images.DownloadError}}</div>{{end}}
     </div>
   </div>
 

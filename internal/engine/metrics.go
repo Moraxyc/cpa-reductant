@@ -152,6 +152,19 @@ func RenderPrometheusMetrics(st Status) string {
 	writeLatencyGauge("cpa_reductant_mask_latency_ms", "Request masking duration in milliseconds.", s.MaskLatency)
 	writeLatencyGauge("cpa_reductant_restore_latency_ms", "Response restoration duration in milliseconds.", s.RestoreLatency)
 
+	for _, m := range []struct {
+		name, kind, help string
+		value            int64
+	}{
+		{"images_total", "counter", "Inline images inspected.", s.ImagesTotal},
+		{"images_masked_total", "counter", "Inline images changed by redaction.", s.ImagesMasked},
+		{"images_unread_total", "counter", "Inline images OCR could not read.", s.ImagesUnread},
+		{"images_enabled", "gauge", "Image OCR enabled globally or by policy.", int64(promBool(st.Images.Enabled))},
+		{"images_ppocr_installed", "gauge", "PP-OCR weights installed.", int64(promBool(st.Images.Installed))},
+		{"images_ppocr_loaded", "gauge", "PP-OCR reader loaded.", int64(promBool(st.Images.Loaded))},
+	} {
+		fmt.Fprintf(&b, "# HELP cpa_reductant_%s %s\n# TYPE cpa_reductant_%s %s\ncpa_reductant_%s %d\n", m.name, m.help, m.name, m.kind, m.name, m.value)
+	}
 	m := st.Model
 	fmt.Fprintf(&b, "# HELP cpa_reductant_pii_model_enabled Whether the PII semantic model is enabled (1=yes, 0=no).\n")
 	fmt.Fprintf(&b, "# TYPE cpa_reductant_pii_model_enabled gauge\n")

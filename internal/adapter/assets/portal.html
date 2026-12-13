@@ -80,6 +80,21 @@ body.embedded .auth-wrap{margin-top:12px}
     </div>
   </div>
 
+  <div class="card" data-fold="images">
+    <div class="card-head">
+      <button class="fold-btn" type="button" aria-expanded="true">
+        <span class="fold-arrow" aria-hidden="true"></span>
+        <span class="fold-label"><span data-i18n="images.title"></span> (PP-OCRv6)</span>
+      </button>
+      <span class="actions"><span id="images-badge" class="badge badge-muted"></span><button id="images-download-btn" class="btn hidden" type="button" onclick="downloadImagesWeights()" data-i18n="model.download"></button></span>
+    </div>
+    <div class="card-body">
+      <div id="images-details" class="kv-grid"></div>
+      <div id="images-progress" class="hidden"></div>
+      <div id="images-notice"></div>
+    </div>
+  </div>
+
   <div id="kpi-grid" class="grid-4"></div>
 
   <div class="grid-2">
@@ -528,7 +543,8 @@ body.embedded .auth-wrap{margin-top:12px}
       ['policy.allowlist', p.allow_count || 0],
       ['policy.replacement', t(p.shape ? 'policy.shape_preserving' : 'policy.placeholder')],
       ['policy.hmac_key', keyStatus],
-      ['policy.model', modelStatus]
+      ['policy.model', modelStatus],
+      ['images.title', imagesStatus(st.images || {})]
     ].map(function(c){ return '<span class="chip"><strong>' + textHTML(c[0]) + ':</strong> ' + esc(c[1]) + '</span>'; }).join('');
 
     var errs = [];
@@ -541,6 +557,9 @@ body.embedded .auth-wrap{margin-top:12px}
     }).join('');
 
     renderModelCard(m);
+    renderImagesCard(st.images || {}, st.stats || {});
+    if(m.downloading || (st.images || {}).downloading) startDownloadPoll();
+    else stopDownloadPoll();
 
     var s = st.stats || {};
     var ml = s.mask_latency_ms || {};
@@ -682,11 +701,9 @@ body.embedded .auth-wrap{margin-top:12px}
       progEl.innerHTML = '<div class="bar-head"><span class="sub">' + textHTML('model.fetching_resumable') + '</span>' +
         '<span class="mono">' + fmtBytes(dlDone) + ' / ' + fmtBytes(dlTotal) + ' (' + dlPct.toFixed(1) + '%)</span></div>' +
         '<div class="bar-track" style="margin-top:4px"><div class="bar-fill" style="width:' + dlPct.toFixed(1) + '%"></div></div>';
-      startDownloadPoll();
     } else {
       progEl.classList.add('hidden');
       progEl.innerHTML = '';
-      stopDownloadPoll();
     }
 
     var noticeEl = document.getElementById('model-notice');
@@ -720,6 +737,39 @@ body.embedded .auth-wrap{margin-top:12px}
     }
   }
 
+  function imagesPercent(i){
+    return i.download_total > 0 ? Math.min(100, 100 * i.download_done / i.download_total) : 0;
+  }
+
+  function imagesStatus(i){
+    if(i.downloading) return t('model.downloading_badge', {percent: imagesPercent(i).toFixed(0)});
+    if(!i.enabled) return t('model.disabled');
+    return i.reader || t('images.no_reader');
+  }
+
+  function renderImagesCard(i, s){
+    var badge = document.getElementById('images-badge');
+    badge.textContent = imagesStatus(i);
+    badge.className = 'badge ' + (i.downloading ? 'badge-amber' : !i.enabled ? 'badge-muted' : i.reader ? 'badge-green' : 'badge-amber');
+    var btn = document.getElementById('images-download-btn');
+    btn.classList.toggle('hidden', !!(i.installed || i.downloading));
+    btn.textContent = t(i.download_error ? 'model.retry_download' : 'model.download');
+    document.getElementById('images-details').innerHTML = [
+      ['images.reader', i.reader || '-'], ['images.system_reader', i.system_reader || '-'],
+      ['model.directory', i.dir || '-'],
+      ['model.loaded_path', (i.resolved_dir || '-') + ' (' + (i.layout || '-') + ') · ' + (i.revision || '-')],
+      ['model.settings', 'enabled=' + (!!i.enabled) + ' · auto_download=' + (!!i.auto_download) + ' · strict=' + (!!i.strict)],
+      ['images.counts', [s.images_total || 0, s.images_masked || 0, s.images_unread || 0].join(' / ')]
+    ].map(function(kv){
+      return '<div class="kv-item"><div class="kv-label">' + textHTML(kv[0]) + '</div><div class="kv-val">' + esc(kv[1]) + '</div></div>';
+    }).join('');
+    var progress = document.getElementById('images-progress');
+    progress.classList.toggle('hidden', !i.downloading);
+    progress.innerHTML = i.downloading ? '<div class="bar-head"><span class="sub">' + textHTML('model.fetching') + '</span><span class="mono">' + fmtBytes(i.download_done) + ' / ' + fmtBytes(i.download_total) + '</span></div>' +
+      '<div class="bar-track"><div class="bar-fill" style="width:' + imagesPercent(i).toFixed(1) + '%"></div></div>' : '';
+    document.getElementById('images-notice').innerHTML = i.download_error ? '<div class="err-box">' + textHTML('model.download_error', {error: i.download_error}) + '</div>' : '';
+  }
+
   function startDownloadPoll(){
     if(state.dlPollTimer || !state.key) return;
     state.dlPollTimer = setInterval(window.loadStatus, 1500);
@@ -732,10 +782,13 @@ body.embedded .auth-wrap{margin-top:12px}
     }
   }
 
-  window.downloadModelWeights = async function(){
+  window.downloadModelWeights = function(){ return downloadWeights(MODEL_DOWNLOAD_URL, 'model-notice'); };
+  window.downloadImagesWeights = function(){ return downloadWeights('/v0/management/cpa-reductant/images/download', 'images-notice'); };
+
+  async function downloadWeights(url, notice){
     if(!state.key) return;
     try{
-      var resp = await fetch(MODEL_DOWNLOAD_URL, {
+      var resp = await fetch(url, {
         method: 'POST',
         headers: {
           'Authorization': 'Bearer ' + state.key,
@@ -749,14 +802,14 @@ body.embedded .auth-wrap{margin-top:12px}
       }
       var data = await resp.json();
       if(!resp.ok){
-        setError('model-notice', 'model.download_start_failed', {error: data.error || ('HTTP ' + resp.status)});
+        setError(notice, 'model.download_start_failed', {error: data.error || ('HTTP ' + resp.status)});
         return;
       }
       await window.loadStatus();
     }catch(e){
-      setError('model-notice', 'model.download_start_failed', {error: e});
+      setError(notice, 'model.download_start_failed', {error: e});
     }
-  };
+  }
 
   window.loadStatus = async function(){
     if(!state.key) return;
@@ -778,6 +831,7 @@ body.embedded .auth-wrap{margin-top:12px}
       setError('auth-err');
       delete state.errors['runtime-errors'];
       delete state.errors['model-notice'];
+      delete state.errors['images-notice'];
       renderStatus(data);
       window.loadCapture();
     }catch(e){

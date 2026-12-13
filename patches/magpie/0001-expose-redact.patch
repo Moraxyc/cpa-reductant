@@ -194,7 +194,7 @@ new file mode 100644
 index 0000000..4f3d9a1
 --- /dev/null
 +++ b/pkg/redact/redact.go
-@@ -0,0 +1,54 @@
+@@ -0,0 +1,61 @@
 +package redact
 +
 +import (
@@ -223,6 +223,8 @@ index 0000000..4f3d9a1
 +	Model    = redact.Model
 +	Found    = redact.Found
 +	Category = redact.Category
++	Image    = redact.Image
++	Place    = redact.Place
 +)
 +
 +var Categories = redact.Categories
@@ -249,3 +251,8 @@ index 0000000..4f3d9a1
 +func SecretHeader(name string) bool                 { return redact.SecretHeader(name) }
 +func ScrubJSON(body []byte) []byte                  { return redact.ScrubJSON(body) }
 +func CategoriesList() []Category                    { return redact.Categories }
++func Images(body []byte) []Image                    { return redact.Images(body) }
++func WithImages(body []byte, imgs []Image) []byte    { return redact.WithImages(body, imgs) }
++func ImageFormat(data string) string                { return redact.ImageFormat(data) }
++func Places(text string, o Options) []Place         { return redact.Places(text, o) }
++func Drawn(text string, o Options) []Place          { return redact.Drawn(text, o) }

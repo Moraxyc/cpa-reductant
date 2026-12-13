@@ -66,6 +66,7 @@
                   patches = [
                     ./patches/magpie/0001-expose-redact.patch
                     ./patches/magpie/0002-expose-guard.patch
+                    ./patches/magpie/0003-expose-imgmask.patch
                   ];
                 };
               })
