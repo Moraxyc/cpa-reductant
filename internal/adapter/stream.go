@@ -104,9 +104,10 @@ func normalizeSSELineChunk(payload, trimmed []byte) []byte {
 	return payload
 }
 
+// allowsBareJSONStreamWrap only permits protocols whose CPA downstream consumer or same-format translator accepts SSE data frames.
 func allowsBareJSONStreamWrap(exitProtocol, alt string) bool {
 	switch exitProtocol {
-	case config.ProtocolOpenAI, config.ProtocolInteractions:
+	case config.ProtocolOpenAI, config.ProtocolOpenAIResponse, config.ProtocolInteractions:
 		return true
 	case config.ProtocolGemini:
 		return strings.TrimSpace(alt) == ""
