@@ -29,8 +29,16 @@ const (
 	resourceUIFullPath = resourceBasePath + resourceUIPath
 )
 
-func managementRegistrationResponse() pluginapi.ManagementRegistrationResponse {
-	return pluginapi.ManagementRegistrationResponse{
+// managementRegistration carries json tags because ABI 2 names plugin response
+// fields from the host's rpcManagementRegistrationResponse ("routes",
+// "resources"), while pluginapi.ManagementRegistrationResponse has no tags.
+type managementRegistration struct {
+	Routes    []pluginapi.ManagementRoute `json:"routes,omitempty"`
+	Resources []pluginapi.ResourceRoute   `json:"resources,omitempty"`
+}
+
+func managementRegistrationResponse() managementRegistration {
+	return managementRegistration{
 		Routes: []pluginapi.ManagementRoute{
 			{
 				Method:      http.MethodGet,

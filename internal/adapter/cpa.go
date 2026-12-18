@@ -198,23 +198,49 @@ func (p *Plugin) Shutdown() {
 	}
 }
 
+// Request is one plugin invocation payload: JSON bytes on ABI 1, or the decoder
+// of an ABI 2 frame whose byte fields stay raw segments.
+type Request struct {
+	raw    []byte
+	decode func(any) error
+}
+
+// JSONRequest wraps an ABI 1 JSON payload.
+func JSONRequest(raw []byte) Request { return Request{raw: raw} }
+
+// FrameRequest wraps the decoder of an ABI 2 frame.
+func FrameRequest(decode func(any) error) Request { return Request{decode: decode} }
+
+func (r Request) Decode(dst any) error {
+	if r.decode != nil {
+		return r.decode(dst)
+	}
+	if len(r.raw) == 0 {
+		return nil
+	}
+	return json.Unmarshal(r.raw, dst)
+}
+
+// Dispatch is the ABI 1 entry point: the request is the JSON payload carried by
+// the host envelope.
 func (p *Plugin) Dispatch(method string, input []byte) (any, error) {
+	return p.DispatchRequest(method, JSONRequest(input))
+}
+
+// DispatchRequest runs one plugin method for whichever ABI delivered it.
+func (p *Plugin) DispatchRequest(method string, request Request) (any, error) {
 	switch method {
 	case pluginabi.MethodPluginRegister, pluginabi.MethodPluginReconfigure:
 		p.ensureLifecycleContext()
-		var request struct {
+		var lifecycle struct {
 			Config        []byte `json:"config_yaml"`
 			SchemaVersion uint32 `json:"schema_version"`
 		}
-		if len(input) != 0 {
-			if err := json.Unmarshal(input, &request); err != nil {
-				return nil, err
-			}
-			p.hostSchemaVersion.Store(request.SchemaVersion)
-		} else {
-			p.hostSchemaVersion.Store(0)
+		if err := request.Decode(&lifecycle); err != nil {
+			return nil, err
 		}
-		cfg, err := config.Parse(request.Config)
+		p.hostSchemaVersion.Store(lifecycle.SchemaVersion)
+		cfg, err := config.Parse(lifecycle.Config)
 		if err != nil {
 			return nil, err
 		}
@@ -247,12 +273,12 @@ func (p *Plugin) Dispatch(method string, input []byte) (any, error) {
 	case pluginabi.MethodExecutorIdentifier:
 		return map[string]string{"identifier": config.PluginID}, nil
 	case pluginabi.MethodModelRoute:
-		var request routeRequest
-		if err := json.Unmarshal(input, &request); err != nil {
+		var req routeRequest
+		if err := request.Decode(&req); err != nil {
 			return nil, err
 		}
-		protocol := config.NormalizeProtocol(request.SourceFormat)
-		if !p.engine.Config().AllowsModel(protocol, request.RequestedModel) || shouldSkipRoute(protocol, request.Stream, request.Body, request.Metadata) {
+		protocol := config.NormalizeProtocol(req.SourceFormat)
+		if !p.engine.Config().AllowsModel(protocol, req.RequestedModel) || shouldSkipRoute(protocol, req.Stream, req.Body, req.Metadata) {
 			return pluginapi.ModelRouteResponse{}, nil
 		}
 		return pluginapi.ModelRouteResponse{
@@ -260,44 +286,44 @@ func (p *Plugin) Dispatch(method string, input []byte) (any, error) {
 			TargetKind: pluginapi.ModelRouteTargetSelf,
 		}, nil
 	case pluginabi.MethodRequestInterceptBefore:
-		var request requestInterceptRequest
-		if err := json.Unmarshal(input, &request); err != nil {
+		var req requestInterceptRequest
+		if err := request.Decode(&req); err != nil {
 			return nil, err
 		}
-		return p.handleRequestInterceptBefore(request), nil
+		return p.handleRequestInterceptBefore(req), nil
 	case pluginabi.MethodRequestInterceptAfter:
 		return pluginapi.RequestInterceptResponse{}, nil
 	case pluginabi.MethodResponseInterceptAfter:
-		var request responseInterceptRequest
-		if err := json.Unmarshal(input, &request); err != nil {
+		var req responseInterceptRequest
+		if err := request.Decode(&req); err != nil {
 			return nil, err
 		}
-		return p.handleResponseInterceptAfter(request), nil
+		return p.handleResponseInterceptAfter(req), nil
 	case pluginabi.MethodResponseInterceptStreamChunk:
-		var request streamChunkInterceptRequest
-		if err := json.Unmarshal(input, &request); err != nil {
+		var req streamChunkInterceptRequest
+		if err := request.Decode(&req); err != nil {
 			return nil, err
 		}
-		return p.handleResponseInterceptStreamChunk(request), nil
+		return p.handleResponseInterceptStreamChunk(req), nil
 	case pluginabi.MethodRequestComplete:
-		var request requestCompletionRequest
-		if err := json.Unmarshal(input, &request); err != nil {
+		var req requestCompletionRequest
+		if err := request.Decode(&req); err != nil {
 			return nil, err
 		}
-		p.handleRequestComplete(request)
+		p.handleRequestComplete(req)
 		return map[string]any{}, nil
 	case pluginabi.MethodExecutorExecute, pluginabi.MethodExecutorExecuteStream:
-		var request executorRequest
-		if err := json.Unmarshal(input, &request); err != nil {
+		var req executorRequest
+		if err := request.Decode(&req); err != nil {
 			return nil, err
 		}
 		stream := method == pluginabi.MethodExecutorExecuteStream
-		masked, err := p.prepareModelRequest(request, stream)
+		masked, err := p.prepareModelRequest(req, stream)
 		if err != nil {
 			return nil, err
 		}
 		if stream {
-			if request.StreamID == "" {
+			if req.StreamID == "" {
 				p.engine.CaptureError(masked.CaptureID, fmt.Errorf("missing executor stream ID"))
 				return nil, fmt.Errorf("missing executor stream ID")
 			}
@@ -307,7 +333,7 @@ func (p *Plugin) Dispatch(method string, input []byte) (any, error) {
 				return nil, err
 			}
 			headers := streamResponseHeaders(upstream.Headers, masked.ExitProtocol, masked.Alt)
-			go p.forwardStream(upstream.StreamID, request.StreamID, masked.ExitProtocol, masked.Model, masked.HostCallbackID, masked.CallerScope, masked.Alt, headers, masked.CaptureID)
+			go p.forwardStream(upstream.StreamID, req.StreamID, masked.ExitProtocol, masked.Model, masked.HostCallbackID, masked.CallerScope, masked.Alt, headers, masked.CaptureID)
 			return map[string]any{"headers": headers}, nil
 		}
 		var reply pluginapi.HostModelExecutionResponse
@@ -329,11 +355,11 @@ func (p *Plugin) Dispatch(method string, input []byte) (any, error) {
 	case pluginabi.MethodManagementRegister:
 		return managementRegistrationResponse(), nil
 	case pluginabi.MethodManagementHandle:
-		var request managementRequest
-		if err := json.Unmarshal(input, &request); err != nil {
+		var req managementRequest
+		if err := request.Decode(&req); err != nil {
 			return nil, err
 		}
-		return p.handleManagement(request), nil
+		return p.handleManagement(req), nil
 	case pluginabi.MethodExecutorCountTokens:
 		return nil, pluginabi.NewError(
 			pluginabi.ErrorCodeNotImplemented,

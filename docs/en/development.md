@@ -8,7 +8,7 @@
 
 - `sources.json` — pinned `yetone/magpie` and `router-for-me/CLIProxyAPI` versions, revisions, and Nix hashes.
 - `patches/magpie/` — patches exposing Magpie's `pkg/redact` and `pkg/guard` under `.cache/magpie/` (referenced via `go.mod` `replace`).
-- `cmd/plugin/` — CPA C-ABI bridge (`abi.h`, `abi.c`) and `c-shared` entry point (`main.go`).
+- `cmd/plugin/` — CPA plugin entry points: `main.go` + `abi.h`/`abi.c` speak ABI 1 (`cliproxy_plugin_init`), `v2.go` exports ABI 2 (`cliproxy_plugin_init_v2`) over `sdk/pluginabi/v2/native`. The host picks ABI 2 when that symbol exists and falls back to ABI 1 otherwise.
 - `internal/config/` — YAML parsing, validation, policy merging, and model/protocol routing.
 - `internal/engine/` — redaction/restoration, local/HTTP NER scheduling & caching, `CallerScope` isolation, webhook alerts, metrics, downloader, and debug capture.
 - `internal/adapter/` — CPA lifecycle, native interceptors (non-streaming), `model_router` + streaming executor (SSE), and management UI/API.

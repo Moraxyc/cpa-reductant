@@ -34,7 +34,7 @@ func TestManagementStatusAndPreview(t *testing.T) {
 	if err != nil {
 		t.Fatalf("management.register: %v", err)
 	}
-	mgmtReg := routesResp.(pluginapi.ManagementRegistrationResponse)
+	mgmtReg := routesResp.(managementRegistration)
 	if len(mgmtReg.Routes) != 9 || len(mgmtReg.Resources) != 1 {
 		t.Fatalf("expected 9 authenticated management routes and 1 resource portal route, got routes=%#v resources=%#v", mgmtReg.Routes, mgmtReg.Resources)
 	}

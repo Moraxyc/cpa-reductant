@@ -8,7 +8,7 @@
 
 - `sources.json` — 锁定 `yetone/magpie` 与 `router-for-me/CLIProxyAPI` 的版本、commit 与 Nix hash。
 - `patches/magpie/` — 将 Magpie 的 `pkg/redact` 与 `pkg/guard` 导出到 `.cache/magpie/` 的补丁（通过 `go.mod` `replace` 引入）。
-- `cmd/plugin/` — CPA C-ABI 桥接（`abi.h`、`abi.c`）与 `c-shared` 入口（`main.go`）。
+- `cmd/plugin/` — CPA 插件入口：`main.go` 与 `abi.h`/`abi.c` 实现 ABI 1（`cliproxy_plugin_init`），`v2.go` 通过 `sdk/pluginabi/v2/native` 导出 ABI 2（`cliproxy_plugin_init_v2`）。宿主发现该符号时使用 ABI 2，否则回退到 ABI 1。
 - `internal/config/` — YAML 解析、校验、策略合并与模型/协议路由。
 - `internal/engine/` — 脱敏/还原、本地与 HTTP NER 调度缓存、`CallerScope` 隔离、Webhook 告警、指标、权重下载与调试抓包。
 - `internal/adapter/` — CPA 生命周期、原生 interceptor（非流式）、`model_router` + 流式 executor（SSE）与管理面板/接口。
