@@ -3,13 +3,13 @@ module github.com/moraxyc/cpa-reductant
 go 1.26.10
 
 require (
-	github.com/router-for-me/CLIProxyAPI/v8 v8.1.24
+	github.com/router-for-me/CLIProxyAPI/v8 v8.1.31
 	github.com/yetone/magpie v0.0.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
 require (
-	github.com/MoeForge/moego v0.1.0-alpha.5 // indirect
+	github.com/MoeForge/moego v0.1.0-alpha.6 // indirect
 	github.com/clipperhouse/stringish v0.1.1 // indirect
 	github.com/clipperhouse/uax29/v2 v2.5.0 // indirect
 	golang.org/x/image v0.43.0 // indirect
