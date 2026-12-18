@@ -6,16 +6,34 @@ import "C"
 import (
 	"encoding/json"
 	"fmt"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/moraxyc/cpa-reductant/internal/adapter"
 	"github.com/moraxyc/cpa-reductant/internal/engine"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
+	wire "github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi/v2"
 )
 
-type cgoHostCaller struct{}
+// hostCaller routes host callbacks over the ABI that initialized this plugin:
+// ABI 2 once native.Init hands us a host client, ABI 1 otherwise.
+type hostCaller struct {
+	v2     atomic.Pointer[wire.HostClient]
+	legacy legacyHostCaller
+}
 
-func (cgoHostCaller) Call(method string, request, reply any) error {
+func (h *hostCaller) Call(method string, request, reply any) error {
+	if client := h.v2.Load(); client != nil {
+		// An async stream producer may wait for the host to activate its stream.
+		wait := method == pluginabi.MethodHostStreamEmit || method == pluginabi.MethodHostStreamClose
+		return client.Do(method, request, reply, wait)
+	}
+	return h.legacy.Call(method, request, reply)
+}
+
+type legacyHostCaller struct{}
+
+func (legacyHostCaller) Call(method string, request, reply any) error {
 	payload, err := json.Marshal(request)
 	if err != nil {
 		return err
@@ -45,7 +63,10 @@ func (cgoHostCaller) Call(method string, request, reply any) error {
 	return nil
 }
 
-var plugin = adapter.NewPlugin(engine.New(nil), cgoHostCaller{})
+var (
+	host   = &hostCaller{}
+	plugin = adapter.NewPlugin(engine.New(nil), host)
+)
 
 func main() {}
 

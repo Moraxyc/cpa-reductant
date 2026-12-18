@@ -73,7 +73,7 @@ jobs:
 
             magpie_changed_files=$(
               gh api "repos/yetone/magpie/compare/${magpie_current}...${magpie_latest}" \
-                --jq '[.files[]?.filename | select(startswith("internal/redact") or startswith("internal/pii") or . == "go.mod")] | .[:20][]' \
+                --jq '[.files[]?.filename | select(startswith("internal/redact") or startswith("internal/pii") or startswith("internal/imgmask") or startswith("internal/ppocr") or startswith("internal/settings") or . == "go.mod")] | .[:20][]' \
                 2>/dev/null || echo "(compare unavailable)"
             )
           fi
