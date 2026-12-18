@@ -1,54 +1,57 @@
-diff --git a/internal/pii/ocr.go b/internal/pii/ocr.go
---- a/internal/pii/ocr.go
-+++ b/internal/pii/ocr.go
-@@ -7,6 +7,9 @@
- 	"path/filepath"
- 	"sync/atomic"
- 	"time"
+diff --git a/internal/imgmask/exec_other.go b/internal/imgmask/exec_other.go
+new file mode 100644
+index 0000000..52fd3e6
+--- /dev/null
++++ b/internal/imgmask/exec_other.go
+@@ -0,0 +1,15 @@
++//go:build !windows
 +
-+	"github.com/yetone/magpie/internal/imgmask"
-+	"github.com/yetone/magpie/internal/ppocr"
++package imgmask
++
++import (
++	"context"
++	"os/exec"
++	"time"
++)
++
++func execCommandContext(ctx context.Context, name string, args ...string) *exec.Cmd {
++	cmd := exec.CommandContext(ctx, name, args...)
++	cmd.WaitDelay = 2 * time.Second
++	return cmd
++}
+diff --git a/internal/imgmask/osascript_darwin.go b/internal/imgmask/osascript_darwin.go
+index af58f58..9b29d5d 100644
+--- a/internal/imgmask/osascript_darwin.go
++++ b/internal/imgmask/osascript_darwin.go
+@@ -14,8 +14,6 @@ import (
+ 	"strconv"
+ 	"strings"
+ 	"time"
+-
+-	"github.com/yetone/magpie/internal/proc"
  )
  
- // PP-OCR, the text reader for images (rigentei on X): PaddleOCR's
-@@ -28,17 +31,21 @@
- 	sha                   string
- }
- 
--var ocrFiles = []ocrFile{
--	{"PaddlePaddle/PP-OCRv6_small_det_onnx", "28fe5895c24fd108c19eb3e8479f4ab385fbfc62", "inference.onnx", "det.onnx", 9880512, "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e"},
--	{"PaddlePaddle/PP-OCRv6_small_rec_onnx", "b8f84f0b80c529de40b4fbb3544b84fa7233a513", "inference.onnx", "rec.onnx", 21159378, "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634"},
--	{"PaddlePaddle/PP-OCRv6_small_rec_onnx", "b8f84f0b80c529de40b4fbb3544b84fa7233a513", "inference.yml", "rec.yml", 150579, "ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1"},
--}
-+var ocrFiles = func() []ocrFile {
-+	files := make([]ocrFile, 0, len(ppocr.PinnedFiles))
-+	for _, f := range ppocr.PinnedFiles {
-+		files = append(files, ocrFile{f.Repo, f.Rev, f.Path, f.Name, f.Size, f.SHA})
-+	}
-+	return files
-+}()
- 
- // OCRName is the reader's name, as Settings and the log show it.
--const OCRName = "PP-OCRv6"
-+const OCRName = ppocr.Name
- 
--var ocrBase = "https://huggingface.co/"
-+var ocrBase = ppocr.RepoBase
- 
-+func init() { imgmask.SetPPOCRSource(OCRInstalled, OCRFiles) }
-+
- func ocrURL(f ocrFile) string { return ocrBase + f.repo + "/resolve/" + f.rev + "/" + f.path }
- 
- // ocrRoot is where PP-OCR's files are kept: a folder per pinned set
+ // platform is macOS's own reader, Vision's text recognition, for a build
+@@ -102,7 +100,7 @@ func (jxa) Read(img *image.RGBA) ([]Line, error) {
+ 	}
+ 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+ 	defer cancel()
+-	cmd := proc.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", jxaScript, f.Name(), strconv.Itoa(img.Rect.Dx()), strconv.Itoa(img.Rect.Dy()))
++	cmd := execCommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", jxaScript, f.Name(), strconv.Itoa(img.Rect.Dx()), strconv.Itoa(img.Rect.Dy()))
+ 	var stderr strings.Builder
+ 	cmd.Stderr = &stderr
+ 	out, err := cmd.Output()
 diff --git a/internal/imgmask/ppocr.go b/internal/imgmask/ppocr.go
+index 2643e9a..e6ad30f 100644
 --- a/internal/imgmask/ppocr.go
 +++ b/internal/imgmask/ppocr.go
-@@ -7,22 +7,31 @@
+@@ -7,26 +7,35 @@ import (
  	"sync"
  	"time"
  
 -	"github.com/yetone/magpie/internal/pii"
  	"github.com/yetone/magpie/internal/ppocr"
+-	"github.com/yetone/magpie/internal/settings"
  )
  
 -// PP-OCR, downloaded from Settings → Privacy (pii.DownloadOCR), reads
@@ -57,13 +60,20 @@ diff --git a/internal/imgmask/ppocr.go b/internal/imgmask/ppocr.go
 -// and the Docker image has none. It is loaded on the first image read and
 -// let go after ppIdle with none, as the masking models are.
 -
--// ppInstalled and ppFiles are pii's; vars for tests.
+-// ppInstalled and ppFiles are pii's, ppWanted Settings › Privacy's
+-// "Read images with a local model" (off: settings.ImageReaderSystem);
+-// vars for tests.
++// PP-OCR, the text reader for images, is supplied by the host that embeds
++// this package: its files, whether it is installed, and whether it is
++// wanted. Nothing here reads the app's own settings.
  var (
 -	ppInstalled = pii.OCRInstalled
 -	ppFiles     = pii.OCRFiles
+-	ppWanted    = func() bool { return !settings.Shared().ImageReaderSystem }
 +	ppSrcMu     sync.RWMutex
 +	ppInstalled = func() bool { return false }
 +	ppFiles     = func() (string, string, string) { return "", "", "" }
++	ppWanted    = func() bool { return true }
  )
  
 +func SetPPOCRSource(installed func() bool, files func() (det, rec, yml string)) {
@@ -85,7 +95,7 @@ diff --git a/internal/imgmask/ppocr.go b/internal/imgmask/ppocr.go
  // ppIdle is how long PP-OCR stays loaded with no image to read.
  var ppIdle = 5 * time.Minute
  
-@@ -36,7 +45,7 @@
+@@ -40,7 +49,7 @@ var pp struct {
  // ppEngine is the engine images are read by while PP-OCR is on disk.
  type ppEngine struct{}
  
@@ -94,7 +104,7 @@ diff --git a/internal/imgmask/ppocr.go b/internal/imgmask/ppocr.go
  
  func (ppEngine) Read(img *image.RGBA) ([]Line, error) {
  	r, err := ppLoad()
-@@ -61,6 +70,8 @@
+@@ -65,6 +74,8 @@ func (ppEngine) Read(img *image.RGBA) ([]Line, error) {
  // ppLoad is PP-OCR's reader, loaded from its files when it isn't; the
  // idle timer starts again on each call.
  func ppLoad() (*ppocr.Reader, error) {
@@ -103,7 +113,7 @@ diff --git a/internal/imgmask/ppocr.go b/internal/imgmask/ppocr.go
  	pp.mu.Lock()
  	defer pp.mu.Unlock()
  	if pp.r == nil {
-@@ -69,13 +80,13 @@
+@@ -73,13 +84,13 @@ func ppLoad() (*ppocr.Reader, error) {
  		for i, p := range []string{det, rec, yml} {
  			b, err := os.ReadFile(p)
  			if err != nil {
@@ -119,19 +129,20 @@ diff --git a/internal/imgmask/ppocr.go b/internal/imgmask/ppocr.go
  		}
  		pp.r = r
  	}
-@@ -103,6 +114,8 @@
- // disk, else the system's own (nil when it has none). Deleting PP-OCR
- // lets it go.
+@@ -107,6 +118,8 @@ func ppUnload() {
+ // disk and not turned off, else the system's own (nil when it has none).
+ // Deleting PP-OCR, or turning it off, lets it go.
  func current() Engine {
 +	ppSrcMu.RLock()
 +	defer ppSrcMu.RUnlock()
- 	if ppInstalled() {
+ 	if ppInstalled() && ppWanted() {
  		return ppEngine{}
  	}
 diff --git a/internal/imgmask/tesseract_other.go b/internal/imgmask/tesseract_other.go
+index 49ed60c..5f53c45 100644
 --- a/internal/imgmask/tesseract_other.go
 +++ b/internal/imgmask/tesseract_other.go
-@@ -13,8 +13,6 @@
+@@ -13,8 +13,6 @@ import (
  	"strconv"
  	"strings"
  	"time"
@@ -140,7 +151,7 @@ diff --git a/internal/imgmask/tesseract_other.go b/internal/imgmask/tesseract_ot
  )
  
  // platform is Tesseract, where it is installed: Linux has no reader of
-@@ -26,7 +24,7 @@
+@@ -26,7 +24,7 @@ func platform() Engine {
  	}
  	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
  	defer cancel()
@@ -149,7 +160,7 @@ diff --git a/internal/imgmask/tesseract_other.go b/internal/imgmask/tesseract_ot
  	if err != nil {
  		return nil
  	}
-@@ -53,7 +51,7 @@
+@@ -53,7 +51,7 @@ func (t tesseract) Read(img *image.RGBA) ([]Line, error) {
  	}
  	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
  	defer cancel()
@@ -158,29 +169,51 @@ diff --git a/internal/imgmask/tesseract_other.go b/internal/imgmask/tesseract_ot
  	cmd.Stdin = &in
  	var stderr strings.Builder
  	cmd.Stderr = &stderr
-diff --git a/internal/imgmask/osascript_darwin.go b/internal/imgmask/osascript_darwin.go
---- a/internal/imgmask/osascript_darwin.go
-+++ b/internal/imgmask/osascript_darwin.go
-@@ -14,8 +14,6 @@
- 	"strconv"
- 	"strings"
+diff --git a/internal/pii/ocr.go b/internal/pii/ocr.go
+index 1db3c10..335be5c 100644
+--- a/internal/pii/ocr.go
++++ b/internal/pii/ocr.go
+@@ -7,6 +7,9 @@ import (
+ 	"path/filepath"
+ 	"sync/atomic"
  	"time"
--
--	"github.com/yetone/magpie/internal/proc"
++
++	"github.com/yetone/magpie/internal/imgmask"
++	"github.com/yetone/magpie/internal/ppocr"
  )
  
- // platform is macOS's own reader, Vision's text recognition, for a build
-@@ -102,7 +100,7 @@
- 	}
- 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
- 	defer cancel()
--	cmd := proc.CommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", jxaScript, f.Name(), strconv.Itoa(img.Rect.Dx()), strconv.Itoa(img.Rect.Dy()))
-+	cmd := execCommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", jxaScript, f.Name(), strconv.Itoa(img.Rect.Dx()), strconv.Itoa(img.Rect.Dy()))
- 	var stderr strings.Builder
- 	cmd.Stderr = &stderr
- 	out, err := cmd.Output()
+ // PP-OCR, the text reader for images (rigentei on X): PaddleOCR's
+@@ -28,16 +31,20 @@ type ocrFile struct {
+ 	sha                   string
+ }
+ 
+-var ocrFiles = []ocrFile{
+-	{"PaddlePaddle/PP-OCRv6_small_det_onnx", "28fe5895c24fd108c19eb3e8479f4ab385fbfc62", "inference.onnx", "det.onnx", 9880512, "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e"},
+-	{"PaddlePaddle/PP-OCRv6_small_rec_onnx", "b8f84f0b80c529de40b4fbb3544b84fa7233a513", "inference.onnx", "rec.onnx", 21159378, "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634"},
+-	{"PaddlePaddle/PP-OCRv6_small_rec_onnx", "b8f84f0b80c529de40b4fbb3544b84fa7233a513", "inference.yml", "rec.yml", 150579, "ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1"},
+-}
++var ocrFiles = func() []ocrFile {
++	files := make([]ocrFile, 0, len(ppocr.PinnedFiles))
++	for _, f := range ppocr.PinnedFiles {
++		files = append(files, ocrFile{f.Repo, f.Rev, f.Path, f.Name, f.Size, f.SHA})
++	}
++	return files
++}()
+ 
+ // OCRName is the reader's name, as Settings and the log show it.
+-const OCRName = "PP-OCRv6"
++const OCRName = ppocr.Name
++
++var ocrBase = ppocr.RepoBase
+ 
+-var ocrBase = "https://huggingface.co/"
++func init() { imgmask.SetPPOCRSource(OCRInstalled, OCRFiles) }
+ 
+ func ocrURL(f ocrFile) string { return ocrBase + f.repo + "/resolve/" + f.rev + "/" + f.path }
+ 
 diff --git a/internal/ppocr/source.go b/internal/ppocr/source.go
 new file mode 100644
+index 0000000..c3f3179
 --- /dev/null
 +++ b/internal/ppocr/source.go
 @@ -0,0 +1,18 @@
@@ -202,53 +235,9 @@ new file mode 100644
 +}
 +
 +func DirKey() string { return PinnedFiles[0].Rev[:6] + PinnedFiles[1].Rev[:6] }
-diff --git a/internal/imgmask/exec_other.go b/internal/imgmask/exec_other.go
-new file mode 100644
---- /dev/null
-+++ b/internal/imgmask/exec_other.go
-@@ -0,0 +1,15 @@
-+//go:build !windows
-+
-+package imgmask
-+
-+import (
-+	"context"
-+	"os/exec"
-+	"time"
-+)
-+
-+func execCommandContext(ctx context.Context, name string, args ...string) *exec.Cmd {
-+	cmd := exec.CommandContext(ctx, name, args...)
-+	cmd.WaitDelay = 2 * time.Second
-+	return cmd
-+}
-diff --git a/pkg/ppocr/ppocr.go b/pkg/ppocr/ppocr.go
-new file mode 100644
---- /dev/null
-+++ b/pkg/ppocr/ppocr.go
-@@ -0,0 +1,20 @@
-+package ppocr
-+
-+import "github.com/yetone/magpie/internal/ppocr"
-+
-+const (
-+	Name = ppocr.Name
-+	RepoBase = ppocr.RepoBase
-+)
-+
-+type (
-+	PinnedFile = ppocr.PinnedFile
-+	Word = ppocr.Word
-+	Reader = ppocr.Reader
-+)
-+
-+var (
-+	PinnedFiles = ppocr.PinnedFiles
-+	DirKey = ppocr.DirKey
-+	New = ppocr.New
-+)
 diff --git a/pkg/imgmask/imgmask.go b/pkg/imgmask/imgmask.go
 new file mode 100644
+index 0000000..9b64a50
 --- /dev/null
 +++ b/pkg/imgmask/imgmask.go
 @@ -0,0 +1,23 @@
@@ -274,4 +263,30 @@ new file mode 100644
 +	SetPPOCRSource = imgmask.SetPPOCRSource
 +	UnloadPPOCR    = imgmask.UnloadPPOCR
 +	PPOCRLoaded    = imgmask.PPOCRLoaded
++)
+diff --git a/pkg/ppocr/ppocr.go b/pkg/ppocr/ppocr.go
+new file mode 100644
+index 0000000..9990543
+--- /dev/null
++++ b/pkg/ppocr/ppocr.go
+@@ -0,0 +1,20 @@
++package ppocr
++
++import "github.com/yetone/magpie/internal/ppocr"
++
++const (
++	Name = ppocr.Name
++	RepoBase = ppocr.RepoBase
++)
++
++type (
++	PinnedFile = ppocr.PinnedFile
++	Word = ppocr.Word
++	Reader = ppocr.Reader
++)
++
++var (
++	PinnedFiles = ppocr.PinnedFiles
++	DirKey = ppocr.DirKey
++	New = ppocr.New
 +)
