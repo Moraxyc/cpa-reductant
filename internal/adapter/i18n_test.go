@@ -168,7 +168,7 @@ func TestManagementUII18n(t *testing.T) {
 	defer p.Shutdown()
 
 	if _, err := p.Dispatch(pluginabi.MethodPluginRegister, mustJSON(t, map[string]any{
-		"config_yaml": []byte("words: [SYNTHETIC-I18N-SECRET]\n"),
+		"config_yaml": []byte("words: [SYNTHETIC-I18N-SECRET]\nkinds: {uscc: true, ssn: false}\n"),
 	})); err != nil {
 		t.Fatalf("register: %v", err)
 	}
@@ -182,7 +182,7 @@ func TestManagementUII18n(t *testing.T) {
 		t.Fatalf("dashboard en: %v", err)
 	}
 	enHTML := string(enRaw.(pluginapi.ManagementResponse).Body)
-	for _, want := range []string{`<html lang="en">`, `Requests processed`, `id="lang-select"`} {
+	for _, want := range []string{`<html lang="en">`, `Requests processed`, `id="lang-select"`, `Base policy categories:</strong> passport, iban, birthday, mac, serial, uscc`} {
 		if !strings.Contains(enHTML, want) {
 			t.Errorf("English dashboard missing %q", want)
 		}
@@ -203,7 +203,7 @@ func TestManagementUII18n(t *testing.T) {
 		t.Fatalf("dashboard zh-CN: %v", err)
 	}
 	zhHTML := string(zhRaw.(pluginapi.ManagementResponse).Body)
-	for _, want := range []string{`<html lang="zh-CN">`, `请求处理`, `action=mask&amp;lang=zh-CN`, `refresh=5&amp;lang=zh-CN`} {
+	for _, want := range []string{`<html lang="zh-CN">`, `请求处理`, `基础策略启用类别`, `action=mask&amp;lang=zh-CN`, `refresh=5&amp;lang=zh-CN`} {
 		if !strings.Contains(zhHTML, want) {
 			t.Errorf("zh-CN dashboard missing %q", want)
 		}
@@ -232,7 +232,7 @@ func TestManagementUII18n(t *testing.T) {
 		t.Fatalf("portal zh-CN: %v", err)
 	}
 	portalBody := string(portalRaw.(pluginapi.ManagementResponse).Body)
-	for _, want := range []string{`<html lang="zh-CN">`, `"Requests processed"`, `"请求处理"`, `"简体中文"`, `class="select lang-select"`} {
+	for _, want := range []string{`<html lang="zh-CN">`, `"Requests processed"`, `"请求处理"`, `"简体中文"`, `class="select lang-select"`, `p.enabled_kinds`} {
 		if !strings.Contains(portalBody, want) {
 			t.Errorf("portal HTML missing %q", want)
 		}

@@ -22,7 +22,7 @@ Options live under `plugins.configs.cpa-reductant` in CPA's `config.yaml`.
 | --- | --- | --- |
 | `secrets` | `true` | Built-in secret detectors (API keys, private keys, tokens, passwords). |
 | `personal` | `true` | Built-in personal-data detectors. |
-| `kinds` | `{}` | Per-category personal-data toggles. On by default: `ssn`, `passport`, `iban`, `birthday`, `mac`, `serial`. Off by default: `home`, `userhost`, `ip`, `bucket`. |
+| `kinds` | `{}` | Per-category personal-data toggles. On by default: `ssn`, `passport`, `iban`, `birthday`, `mac`, `serial`. Off by default: `home`, `userhost`, `ip`, `bucket`, `uscc`. |
 | `words` | `[]` | Literal terms to protect. Wins over `allow`. |
 | `words_any_case` | `false` | Match `words` case-insensitively. |
 | `words_whole` | `false` | Match `words` on word boundaries only. |
@@ -32,6 +32,7 @@ Options live under `plugins.configs.cpa-reductant` in CPA's `config.yaml`.
 | `block_terms` | `false` | Shorthand for `actions.TERM: block` (overridden by explicit `actions.TERM`). |
 | `shape` | `false` | Use shape-preserving stand-ins instead of `{{KIND_...}}` placeholders. |
 
+- Set `kinds: {uscc: true}` with `personal: true` to mask Chinese Unified Social Credit Codes, including `unified_social_credit_code` in tool arguments. The dashboard shows the base policy’s enabled categories; model policies can override them.
 - `home`, `userhost`, `ip`, and `bucket` default to `false` to avoid masking local paths and addresses in coding sessions.
 - `allow` `*` wildcards require at least 4 non-`*` characters and apply only to personal data, network names, and model/keyword `SECRET` matches (never API keys, crypto wallets, `rules`, or `words`).
 

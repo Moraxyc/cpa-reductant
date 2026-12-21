@@ -24,6 +24,7 @@
   "header.refresh_failed": "Refresh failed: {error}",
   "policy.secrets": "Secret masking",
   "policy.personal": "Personal data",
+  "policy.enabled_kinds": "Base policy categories",
   "policy.words": "Word list",
   "policy.rules": "Rules",
   "policy.allowlist": "Allowlist",

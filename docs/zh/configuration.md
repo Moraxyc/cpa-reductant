@@ -22,7 +22,7 @@
 | --- | --- | --- |
 | `secrets` | `true` | 内建密钥检测（API Key、私钥、Token、密码）。 |
 | `personal` | `true` | 内建个人隐私检测。 |
-| `kinds` | `{}` | 按类别覆写个人隐私开关。默认开：`ssn`、`passport`、`iban`、`birthday`、`mac`、`serial`；默认关：`home`、`userhost`、`ip`、`bucket`。 |
+| `kinds` | `{}` | 按类别覆写个人隐私开关。默认开：`ssn`、`passport`、`iban`、`birthday`、`mac`、`serial`；默认关：`home`、`userhost`、`ip`、`bucket`、`uscc`。 |
 | `words` | `[]` | 字面量敏感词，优先级高于 `allow`。 |
 | `words_any_case` | `false` | `words` 忽略大小写匹配。 |
 | `words_whole` | `false` | `words` 仅按词边界匹配。 |
@@ -32,6 +32,7 @@
 | `block_terms` | `false` | 等价于 `actions.TERM: block`（显式 `actions.TERM` 优先）。 |
 | `shape` | `false` | 使用保形伪造值替代 `{{KIND_...}}` 占位符。 |
 
+- 在 `personal: true` 时配置 `kinds: {uscc: true}` 可脱敏统一社会信用代码，包括工具参数中的 `unified_social_credit_code`。管理页展示基础策略启用的类别，模型策略可单独覆写。
 - `home`、`userhost`、`ip`、`bucket` 默认关闭，避免编程场景误伤本地路径和常见地址。
 - `allow` 的 `*` 通配符至少需 4 个非 `*` 字符，仅作用于个人隐私、网络名称及模型/关键词线索命中的 `SECRET`（不放行 API Key、加密钱包、`rules` 或 `words`）。
 

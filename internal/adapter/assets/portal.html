@@ -538,6 +538,7 @@ body.embedded .auth-wrap{margin-top:12px}
     document.getElementById('policy-chips').innerHTML = [
       ['policy.secrets', t(p.secrets ? 'policy.on' : 'policy.off')],
       ['policy.personal', t(p.personal ? 'policy.on' : 'policy.off')],
+      ['policy.enabled_kinds', (p.enabled_kinds || []).join(', ') || '—'],
       ['policy.words', p.words_count || 0],
       ['policy.rules', p.rules_count || 0],
       ['policy.allowlist', p.allow_count || 0],

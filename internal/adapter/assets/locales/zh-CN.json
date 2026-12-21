@@ -24,6 +24,7 @@
   "header.refresh_failed": "刷新失败: {error}",
   "policy.secrets": "密钥脱敏",
   "policy.personal": "个人隐私",
+  "policy.enabled_kinds": "基础策略启用类别",
   "policy.words": "词表",
   "policy.rules": "规则",
   "policy.allowlist": "白名单",

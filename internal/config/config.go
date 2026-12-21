@@ -455,6 +455,25 @@ func (c *Config) EffectiveKinds() map[string]bool {
 	return out
 }
 
+// EnabledKinds resolves the base policy for display without changing its overrides.
+func (c *Config) EnabledKinds() []string {
+	enabled := make([]string, 0, len(redact.Categories))
+	if !c.EffectivePersonal() {
+		return enabled
+	}
+	overrides := c.EffectiveKinds()
+	for _, category := range redact.Categories {
+		on, ok := overrides[category.ID]
+		if !ok {
+			on = category.On
+		}
+		if on {
+			enabled = append(enabled, category.ID)
+		}
+	}
+	return enabled
+}
+
 func (c *Config) EffectiveRules() []redact.Rule {
 	if c == nil || len(c.Rules) == 0 {
 		return nil

@@ -43,6 +43,7 @@
     <div class="chips">
       <span class="chip"><strong>{{.T "policy.secrets"}}:</strong> {{if .Status.Policy.Secrets}}{{.T "policy.on"}}{{else}}{{.T "policy.off"}}{{end}}</span>
       <span class="chip"><strong>{{.T "policy.personal"}}:</strong> {{if .Status.Policy.Personal}}{{.T "policy.on"}}{{else}}{{.T "policy.off"}}{{end}}</span>
+      <span class="chip"><strong>{{.T "policy.enabled_kinds"}}:</strong> {{range $i, $id := .Status.Policy.EnabledKinds}}{{if $i}}, {{end}}{{$id}}{{else}}—{{end}}</span>
       <span class="chip"><strong>{{.T "policy.words"}}:</strong> {{.Status.Policy.WordsCount}}</span>
       <span class="chip"><strong>{{.T "policy.rules"}}:</strong> {{.Status.Policy.RulesCount}}</span>
       <span class="chip"><strong>{{.T "policy.allowlist"}}:</strong> {{.Status.Policy.AllowCount}}</span>

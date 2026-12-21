@@ -56,6 +56,7 @@ type PolicySummary struct {
 	Secrets           bool              `json:"secrets"`
 	Personal          bool              `json:"personal"`
 	Kinds             map[string]bool   `json:"kinds,omitempty"`
+	EnabledKinds      []string          `json:"enabled_kinds"`
 	WordsCount        int               `json:"words_count"`
 	WordsAnyCase      bool              `json:"words_any_case"`
 	WordsWhole        bool              `json:"words_whole"`
@@ -612,6 +613,7 @@ func (e *Engine) StatusWithOptions(eventLimit int, actionFilter string) Status {
 			Secrets:           cfg.EffectiveSecrets(),
 			Personal:          cfg.EffectivePersonal(),
 			Kinds:             cfg.EffectiveKinds(),
+			EnabledKinds:      cfg.EnabledKinds(),
 			WordsCount:        len(cfg.Words),
 			WordsAnyCase:      cfg.WordsAnyCase,
 			WordsWhole:        cfg.WordsWhole,

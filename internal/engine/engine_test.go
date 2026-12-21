@@ -552,6 +552,45 @@ policies:
 	}
 }
 
+func TestUSCCToolArgumentPolicy(t *testing.T) {
+	const code = "91310115AB00000001"
+	const body = `{"messages":[{"role":"assistant","content":[{"type":"tool_use","name":"review_invoice","input":{"unified_social_credit_code":"` + code + `","order_id":"91310115A00000000A"}}]}]}`
+	for _, tc := range []struct {
+		name, yaml string
+		enabled    bool
+	}{
+		{"default", "", false},
+		{"on", "kinds: {uscc: true}", true},
+		{"personal off", "personal: false\nkinds: {uscc: true}", false},
+		{"model override", "policies: [{models: [invoice], kinds: {uscc: true}}]", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := config.Parse([]byte(tc.yaml))
+			if err != nil {
+				t.Fatal(err)
+			}
+			eng := New(cfg)
+			defer eng.Close()
+			preview, err := eng.PreviewWithOptions(context.Background(), PreviewRequest{Mode: PreviewModeJSON, Text: body, Model: "invoice"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			out, err := eng.MaskRequest(context.Background(), RequestMeta{Model: "invoice", Route: "invoice"}, []byte(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, got := range []string{preview.Masked, string(out)} {
+				if strings.Contains(got, code) == tc.enabled || strings.Contains(got, "{{USCC_") != tc.enabled || !strings.Contains(got, "91310115A00000000A") {
+					t.Fatalf("unexpected USCC masking: %s", got)
+				}
+			}
+			if got := eng.RestoreJSON(out); string(got) != body {
+				t.Fatalf("restore: %s", got)
+			}
+		})
+	}
+}
+
 func TestEnginePreviewJSONAndWhatIfOverrides(t *testing.T) {
 	cfg, err := config.Parse([]byte(`
 words: [SYNTHETIC-PREVIEW-JSON-ONLY]
