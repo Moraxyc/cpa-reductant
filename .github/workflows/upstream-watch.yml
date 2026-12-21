@@ -39,6 +39,21 @@ jobs:
 
           mkdir -p .watch
 
+          changed_files() {
+            local repo=$1 base=$2 tip=$3 paths=$4 ref
+            for ref in "$base" "$tip"; do
+              gh api "repos/$repo/git/trees/$ref?recursive=1" |
+                jq -e --arg paths "$paths" '
+                  if .truncated then error("truncated tree: " + .sha) else
+                    [.tree[] | select(.type == "blob" and (.path | test($paths)))
+                     | {key: .path, value: .sha}] | from_entries
+                  end' > ".watch/$ref.json" || return 1
+            done
+            jq -rs '.[0] as $old | .[1] as $new | ($old + $new) | keys |
+              map(select($old[.] != $new[.])) | group_by(split("/")[:2])[] |
+              .[:5][], (if length > 5 then "… (+\(length - 5))" else empty end)' ".watch/$base.json" ".watch/$tip.json"
+          }
+
           # --- 1. Magpie ---
           magpie_current=$(jq -er '"v" + .magpie.version' sources.json)
           magpie_latest=$(
@@ -52,10 +67,11 @@ jobs:
 
           if [[ "$magpie_latest" != "$magpie_current" ]]; then
             magpie_outdated=true
+            magpie_rev=$(gh api "repos/yetone/magpie/commits/$magpie_latest" --jq .sha)
             work=$(mktemp -d)
             trap 'rm -rf "$work"' EXIT
             mkdir -p "$work/magpie"
-            curl -fsSL --retry 2 "https://codeload.github.com/yetone/magpie/tar.gz/${magpie_latest}" |
+            curl -fsSL --retry 2 "https://codeload.github.com/yetone/magpie/tar.gz/${magpie_rev}" |
               tar -xz --strip-components=1 -C "$work/magpie"
 
             patch_errors=()
@@ -72,9 +88,8 @@ jobs:
             fi
 
             magpie_changed_files=$(
-              gh api "repos/yetone/magpie/compare/${magpie_current}...${magpie_latest}" \
-                --jq '[.files[]?.filename | select(startswith("internal/redact") or startswith("internal/pii") or startswith("internal/imgmask") or startswith("internal/ppocr") or startswith("internal/settings") or . == "go.mod")] | .[:20][]' \
-                2>/dev/null || echo "(compare unavailable)"
+              changed_files yetone/magpie "$(jq -er '.magpie.rev' sources.json)" "$magpie_rev" \
+                '^((internal/(redact|pii|imgmask|ppocr|settings|lazyre|steady))/|go[.](mod|sum)$)'
             )
           fi
 
@@ -97,10 +112,10 @@ jobs:
           cpa_changed_files=""
           if [[ "$cpa_latest" != "$cpa_current" ]]; then
             cpa_outdated=true
+            cpa_rev=$(gh api "repos/router-for-me/CLIProxyAPI/commits/$cpa_latest" --jq .sha)
             cpa_changed_files=$(
-              gh api "repos/router-for-me/CLIProxyAPI/compare/${cpa_current}...${cpa_latest}" \
-                --jq '[.files[]?.filename | select(startswith("sdk/pluginabi") or startswith("sdk/pluginapi") or startswith("sdk/translator") or startswith("sdk/cliproxy/executor") or startswith("internal/constant") or . == "go.mod")] | .[:25][]' \
-                2>/dev/null || echo "(compare unavailable)"
+              changed_files router-for-me/CLIProxyAPI "$(jq -er '.cliproxyapi.rev' sources.json)" "$cpa_rev" \
+                '^((sdk/(pluginabi|pluginapi|translator|cliproxy/executor)|internal/(constant|pluginhost))/|go[.](mod|sum)$)'
             )
           fi
 
