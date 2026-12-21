@@ -31,7 +31,7 @@ jobs:
           hatchet-protocol: cleave
 
       - name: Install Nix
-        uses: NixOS/nix-installer-action@525a109640dd0e2661aece85cabc342927c86c4e # v1
+        uses: NixOS/nix-installer-action@a327cb1833c3e1477682d112e58a40b219d22b78 # v1
         with:
           extra-conf: |
             build-dir = /nix/build
