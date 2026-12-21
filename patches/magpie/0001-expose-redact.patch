@@ -1,193 +1,338 @@
-diff --git a/internal/redact/preview_json.go b/internal/redact/preview_json.go
-new file mode 100644
---- /dev/null
-+++ b/internal/redact/preview_json.go
-@@ -0,0 +1,186 @@
-+package redact
-+
-+import (
-+	"bytes"
-+	"crypto/hmac"
-+	"crypto/sha256"
-+	"os"
-+	"slices"
-+	"strings"
-+	"unsafe"
-+)
-+
-+func peekSentSpans(what byte, s string, o Options, find func() []span) []span {
-+	if !o.Secrets && !o.Personal || what == sentKnown && len(s) < minKnown {
-+		if what == sentKnown {
-+			return nil
+diff --git a/internal/redact/allowkept.go b/internal/redact/allowkept.go
+--- a/internal/redact/allowkept.go
++++ b/internal/redact/allowkept.go
+@@ -52,7 +52,7 @@
+ 
+ // maskedBefore says v was masked in the text text hashes to, and keeps
+ // that remembered past the next turnover.
+-func maskedBefore(text uint64, v string) bool {
++func maskedBefore(text uint64, v string, promote bool) bool {
+ 	k := keptKey{text, keptValue(v)}
+ 	allowKept.Lock()
+ 	defer allowKept.Unlock()
+@@ -60,7 +60,9 @@
+ 		return true
+ 	}
+ 	if _, ok := allowKept.old[k]; ok {
+-		keptAdd(k)
++		if promote {
++			keptAdd(k)
 +		}
-+		return find()
-+	}
-+	if what == sentModel && (o.Model == nil || o.Route == "") {
-+		return find()
-+	}
-+	curKey := key()
-+	ph, _ := sentHMACPool.Get().(*pooledHMAC)
-+	if ph == nil || !bytes.Equal(ph.key, curKey) {
-+		ph = &pooledHMAC{h: hmac.New(sha256.New, curKey), key: bytes.Clone(curKey)}
-+	} else {
-+		ph.h.Reset()
-+	}
-+	var hdr [256]byte
-+	ph.h.Write(appendSentHeader(hdr[:0], what, o))
-+	if len(s) > 0 {
-+		ph.h.Write(unsafe.Slice(unsafe.StringData(s), len(s)))
-+	}
-+	var k [32]byte
-+	ph.h.Sum(k[:0])
-+	sentHMACPool.Put(ph)
-+	sk := sentKey(k[:16])
-+	sentMemo.Lock()
-+	pl, ok := sentMemo.cur.get(sk)
-+	if !ok {
-+		pl, ok = sentMemo.old.get(sk)
-+	}
-+	var sp []span
-+	var path string
-+	if ok {
-+		sp = sentSpansOf(pl)
-+	} else {
-+		sentFile.Lock()
-+		if !sentFile.loaded {
-+			path = sentFile.path
-+		}
-+		sentFile.Unlock()
-+	}
-+	sentMemo.Unlock()
+ 		return true
+ 	}
+ 	return false
+diff --git a/internal/redact/json.go b/internal/redact/json.go
+--- a/internal/redact/json.go
++++ b/internal/redact/json.go
+@@ -1892,6 +1892,16 @@
+ // Anthropic answers 400 "Invalid `signature` in `thinking` block".
+ func MaskJSON(body []byte, o Options) ([]byte, int) {
+ 	o.sent = true
++	return maskJSON(body, o)
++}
 +
-+	// Consult the persisted generation without hydrating the live memo.
-+	if path != "" {
-+		if b, err := os.ReadFile(path); err == nil {
-+			if g, _, err := decodeSentAt(b); err == nil {
-+				if pl, found := g.get(sk); found {
-+					sp, ok = sentSpansOf(pl), true
++func PreviewJSON(body []byte, o Options) []byte {
++	o.preview = &previewHistory{}
++	out, _ := maskJSON(body, o)
++	return out
++}
++
++func maskJSON(body []byte, o Options) ([]byte, int) {
+ 	signed, args, defs := scan(body)
+ 	ri := buildRootIndex(signed, args, defs)
+ 	masked := func(flags uint8, key, s string) bool {
+@@ -1984,6 +1994,9 @@
+ 		})
+ 	}
+ 	if !ok {
++		if o.preview != nil {
++			return []byte(Preview(string(body), o)), 0
++		}
+ 		t, n := Mask(string(body), o)
+ 		return []byte(t), n
+ 	}
+@@ -2023,17 +2036,17 @@
+ // vendor wrote of its own can be one masked in another conversation
+ // (13800138000 is in many).
+ func maskSigned(s string, remask *remasker, curKey []byte, o Options) (string, int) {
+-	ko := Options{Secrets: o.Secrets, Route: o.Route}
++	ko := Options{Secrets: o.Secrets, Route: o.Route, preview: o.preview}
+ 	known, judged := sentPeek(sentSigned, s, ko)
+ 	if !judged && len(s) >= minKnown {
+ 		if _, before := sentPeek(sentSignedAsBefore, s, ko); before || asSentBefore(s, remask, ko) {
+-			if !before {
++			if !before && o.preview == nil {
+ 				sentMark(sentSignedAsBefore, s, ko)
+ 			}
+ 			return maskSignedAsBefore(s, remask, ko, o)
+ 		}
+ 	}
+-	at := func(a, b int) bool { return !couldBeTheVendors(s[a:b]) || putBackAt(curKey, s, a, b) }
++	at := func(a, b int) bool { return !couldBeTheVendors(s[a:b]) || putBackAt(curKey, s, a, b, o.preview) }
+ 	var swaps []swap
+ 	if remask != nil {
+ 		swaps = remask.find(s, at)
+diff --git a/internal/redact/known.go b/internal/redact/known.go
+--- a/internal/redact/known.go
++++ b/internal/redact/known.go
+@@ -983,7 +983,9 @@
+ 		v := s[f.start:f.end]
+ 		if f.by == ByKnown {
+ 			if f.cat != "" || o.unsourcedPluginKind(f.kind) {
+-				addKnownSourceLocked(v, knownSource{kind: f.kind, cat: f.cat, by: knownByPlugin, score: f.score})
++				if o.preview == nil {
++					addKnownSourceLocked(v, knownSource{kind: f.kind, cat: f.cat, by: knownByPlugin, score: f.score})
 +				}
+ 				out[i].origin = knownByPlugin
+ 			}
+ 			continue
+@@ -992,7 +994,9 @@
+ 		if !ok {
+ 			continue
+ 		}
+-		addKnownSourceLocked(v, knownSource{kind: f.kind, cat: f.cat, by: by, score: f.score})
++		if o.preview == nil {
++			addKnownSourceLocked(v, knownSource{kind: f.kind, cat: f.cat, by: by, score: f.score})
++		}
+ 		out[i].by = ByKnown
+ 		out[i].origin = by
+ 	}
+@@ -1029,6 +1033,22 @@
+ 	return len(o.PluginKinds) == 0 && len(o.ExtraModels) == 0 && len(o.CatOn) == 0
+ }
+ 
++// Lookup with sentMemo held. Only a real request promotes a cache hit.
++func (o Options) lookupSent(sk sentKey) ([]sentPlace, bool) {
++	if o.preview != nil {
++		return o.preview.get(sk)
++	}
++	loadSent()
++	if pl, ok := sentMemo.cur.get(sk); ok {
++		return pl, true
++	}
++	pl, ok := sentMemo.old.get(sk)
++	if ok {
++		sentAdd(sk, pl)
++	}
++	return pl, ok
++}
++
+ // sentPeek is what sentSpans has of s under what, if it has it, and
+ // nothing found for it when it hasn't: sentSpans then finds and keeps it.
+ // For a text with no legacy header (sentSigned, sentSignedAsBefore).
+@@ -1038,13 +1058,7 @@
+ 	}
+ 	sk := sentKeyFor(key(), s, what, o, false)
+ 	sentMemo.Lock()
+-	loadSent()
+-	pl, ok := sentMemo.cur.get(sk)
+-	if !ok {
+-		if pl, ok = sentMemo.old.get(sk); ok {
+-			sentAdd(sk, pl) // still in use: kept past the next turnover
+-		}
+-	}
++	pl, ok := o.lookupSent(sk)
+ 	sentMemo.Unlock()
+ 	if !ok {
+ 		return nil, false
+@@ -1072,6 +1086,14 @@
+ 	}
+ 	sentMemo.Lock()
+ 	defer sentMemo.Unlock()
++	if o.preview != nil {
++		for _, k := range keys {
++			if _, ok := o.preview.get(k); ok {
++				return true
 +			}
 +		}
++		return false
 +	}
-+	if ok && !slices.ContainsFunc(sp, func(x span) bool { return x.end > len(s) || x.start > x.end }) {
+ 	loadSent()
+ 	for _, k := range keys {
+ 		if _, ok := sentMemo.cur.get(k); ok {
+@@ -1112,24 +1134,11 @@
+ 	curKey := key()
+ 	sk := sentKeyFor(curKey, s, what, o, false)
+ 	sentMemo.Lock()
+-	loadSent()
+-	pl, ok := sentMemo.cur.get(sk)
++	pl, ok := o.lookupSent(sk)
+ 	legacy := false
+-	if !ok {
+-		if pl, ok = sentMemo.old.get(sk); ok {
+-			sentAdd(sk, pl) // still in use: kept past the next turnover
+-		}
+-	}
+ 	if !ok && what != sentSigned && sentLegacyHeaderSafe(o) {
+-		legacyKey := sentKeyFor(curKey, s, what, o, true)
+-		if pl, ok = sentMemo.cur.get(legacyKey); !ok {
+-			if pl, ok = sentMemo.old.get(legacyKey); ok {
+-				sentAdd(legacyKey, pl) // still in use
+-			}
+-		}
+-		if ok {
+-			legacy = true
+-		}
++		pl, ok = o.lookupSent(sentKeyFor(curKey, s, what, o, true))
++		legacy = ok && o.preview == nil
+ 	}
+ 	var sp []span
+ 	if ok {
+@@ -1159,6 +1168,9 @@
+ 		return sp
+ 	}
+ 	sp = find()
++	if o.preview != nil {
 +		return sp
 +	}
-+	return find()
+ 	stored := sp
+ 	if knownOnes {
+ 		stored = sentKnownStored(sp)
+diff --git a/internal/redact/putback.go b/internal/redact/putback.go
+--- a/internal/redact/putback.go
++++ b/internal/redact/putback.go
+@@ -243,7 +243,7 @@
+ 
+ // putBackAt says magpie put s[a:b] back where it stands in s, a text of a
+ // turn the vendor signed, as the agent sends it back.
+-func putBackAt(curKey []byte, s string, a, b int) bool {
++func putBackAt(curKey []byte, s string, a, b int, preview *previewHistory) bool {
+ 	c := "^" + s[:a]
+ 	if a >= restoredWindow {
+ 		c = "~" + s[a-restoredWindow:a]
+@@ -251,6 +251,10 @@
+ 	sk := sentKeyFor(curKey, putBackKey(c, s[a:b]), sentRestored, Options{}, false)
+ 	sentMemo.Lock()
+ 	defer sentMemo.Unlock()
++	if preview != nil {
++		_, ok := preview.get(sk)
++		return ok
++	}
+ 	loadSent()
+ 	if _, ok := sentMemo.cur.get(sk); ok {
+ 		return true
+diff --git a/internal/redact/redact.go b/internal/redact/redact.go
+--- a/internal/redact/redact.go
++++ b/internal/redact/redact.go
+@@ -140,7 +140,8 @@
+ 	// sent is masking for a vendor (Mask, MaskJSON): a text masked
+ 	// before on Route has the model's finds and the known values it had
+ 	// then (sentSpans)
+-	sent bool
++	sent    bool
++	preview *previewHistory
+ 	// modelDone says withModel already asked Model and ExtraModels for this
+ 	// request: MaskJSON's fallback masks the body as text without asking
+ 	// them again
+@@ -1041,6 +1042,9 @@
+ // put is how o sends a value: as its placeholder, or as a made-up key of
+ // its form (Shape).
+ func (o Options) put() func(kind, v string) string {
++	if o.preview != nil {
++		return o.previewPut()
++	}
+ 	if o.Shape {
+ 		return standIn(o.shaped)
+ 	}
+@@ -1325,6 +1329,11 @@
+ // user name its made-up name, an IP address its public-ip- name), which
+ // isn't kept for Restore or as a value seen before (known.go).
+ func Preview(s string, o Options) string {
++	out, _ := mask(s, withModel(o, []string{s}), o.previewPut(), false)
++	return out
 +}
 +
-+// previewPut produces the placeholder, made-up key, or stand-in that Preview
-+// would emit for (kind, v) without recording it in memory or known-value maps.
-+func previewPut(o Options) func(kind, v string) string {
-+	put := tag
-+	if o.Shape {
-+		put = func(kind, v string) string {
-+			name, k := splitName(v)
-+			if f, ok := shapeOf(kind, k); ok {
-+				return name + f
-+			}
-+			return tag(kind, v)
++func (o Options) previewPut() func(kind, v string) string {
+ 	put := tag
+ 	if o.Shape {
+ 		put = func(kind, v string) string {
+@@ -1347,8 +1356,7 @@
+ 		}
+ 		return tagOrShape(kind, v)
+ 	}
+-	out, _ := mask(s, withModel(o, []string{s}), put, false)
+-	return out
++	return put
+ }
+ 
+ // mask swaps what o covers in s for what put makes of each value.
+@@ -1454,11 +1462,13 @@
+ 	}
+ 	// after the rules', so where a rule finds the same value it keeps the
+ 	// kind it has always had
+-	if o.sent {
++	if o.sent || o.preview != nil {
+ 		// the model was asked about raw
+ 		now := append(modelSpans(raw, o), pluginSpans(raw, o)...)
+ 		kept := sentSpans(sentModel, raw, o, func() []span { return now })
+-		learnLate(raw, now, kept, o, escaped)
++		if o.sent {
++			learnLate(raw, now, kept, o, escaped)
 +		}
-+	}
-+	tagOrShape := put
-+	return func(kind, v string) string {
-+		if kind == "USERNAME" {
-+			return standInOf(v)
-+		}
-+		if kind == "IP" {
-+			if at, _, ok := ipStandIns(v); ok {
-+				return at(0)
-+			}
-+		}
-+		return tagOrShape(kind, v)
-+	}
+ 		found = append(found, kept...)
+ 		found = append(found, sentSpans(sentKnown, s, o, func() []span { return knownSpans(s, o) })...)
+ 	} else {
+@@ -2154,7 +2164,7 @@
+ 	keptWild := 0
+ 	// a text sent on a route keeps what was masked in it before, Never
+ 	// mask added since or not (allowkept.go): its hash, once one is needed
+-	remember := o.sent && o.Route != ""
++	remember := (o.sent || o.preview != nil) && o.Route != ""
+ 	var text uint64
+ 	textOf := func() uint64 {
+ 		if text == 0 {
+@@ -2198,7 +2208,7 @@
+ 			// in full, whatever the user named its kind
+ 			kind = ""
+ 		}
+-		if f.by != ByWord && o.allows(kind, v) && (!remember || !maskedBefore(textOf(), v)) {
++		if f.by != ByWord && o.allows(kind, v) && (!remember || !maskedBefore(textOf(), v, o.sent)) {
+ 			if o.allowsWhole(v) {
+ 				kept = max(kept, f.end)
+ 			} else {
+@@ -2234,7 +2244,7 @@
+ 		} else {
+ 			b.WriteString(h.Placeholder)
+ 		}
+-		if remember {
++		if remember && o.sent {
+ 			keepMasked(textOf(), v)
+ 		}
+ 		if o.Seen != nil {
+diff --git a/internal/redact/sent_file.go b/internal/redact/sent_file.go
+--- a/internal/redact/sent_file.go
++++ b/internal/redact/sent_file.go
+@@ -533,3 +533,31 @@
+ 	}
+ 	return g, len(whole) - len(b), nil
+ }
++
++// A preview reads the on-disk generation once without hydrating the live memo.
++type previewHistory struct {
++	disk sentGen
++	read bool
 +}
 +
-+// PreviewJSON is MaskJSON with nothing remembered: it reuses MaskJSON's JSON
-+// structural classification (signed blocks, tool arguments, protocol
-+// definitions, data: URLs, and kept metadata keys) while leaving the global
-+// placeholder, known-value, shape, and sent-memo stores untouched.
-+func PreviewJSON(body []byte, o Options) []byte {
-+	o.sent = false
-+	signed, args, defs := scan(body)
-+	ri := buildRootIndex(signed, args, defs)
-+	masked := func(flags uint8, key, s string) bool {
-+		return !keepFlags(flags, key, s) && flags&flagSigned == 0
++// Called with sentMemo held, including while decoding sentNames.
++func (p *previewHistory) get(k sentKey) ([]sentPlace, bool) {
++	if pl, ok := sentMemo.cur.get(k); ok {
++		return pl, true
 +	}
-+	defsO := o
-+	defsO.Model = nil
-+	var read []string
-+	if o.Model != nil {
-+		var texts []string
-+		if ok := walkFlags(body, &ri, 0, flagSigned|flagDefs, walkLog{read: &read}, func(flags uint8, key, s string) string {
-+			if masked(flags, key, s) && flags&flagDefs == 0 {
-+				texts = append(texts, s)
++	if pl, ok := sentMemo.old.get(k); ok {
++		return pl, true
++	}
++	if !p.read {
++		p.read = true
++		sentFile.Lock()
++		path, loaded := sentFile.path, sentFile.loaded
++		sentFile.Unlock()
++		if !loaded && path != "" {
++			if b, err := os.ReadFile(path); err == nil {
++				p.disk, _, _ = decodeSentAt(b)
 +			}
-+			return s
-+		}); ok {
-+			o = withModel(o, texts)
-+		} else {
-+			read = nil
 +		}
 +	}
-+	basePut := previewPut(o)
-+	var seen []string
-+	put := func(kind, v string) string {
-+		p := basePut(kind, v)
-+		seen = append(seen, v, p)
-+		return p
-+	}
-+	var edits, defEdits []strEdit
-+	ok := walkFlags(body, &ri, 0, flagSigned|flagDefs, walkLog{edits: &edits, texts: read}, func(flags uint8, key, s string) string {
-+		if dataURL(s) || flags&flagSigned != 0 {
-+			return s
-+		}
-+		if o.Secrets && flags&flagArgs != 0 && namedSecret(key, s) {
-+			return put("SECRET", s)
-+		}
-+		if !masked(flags, key, s) || flags&flagDefs != 0 {
-+			return s
-+		}
-+		so := o
-+		so.args = flags&flagArgs != 0 || key == "arguments"
-+		t, _ := mask(s, so, put, asJSON(key, ""))
-+		return t
-+	})
-+	if ok && len(defs) > 0 {
-+		ok = walkFlags(body, &ri, flagDefs, flagSigned, walkLog{prior: edits, edits: &defEdits}, func(flags uint8, key, s string) string {
-+			if !masked(flags, key, s) || flags&flagDefs == 0 {
-+				return s
-+			}
-+			t, _ := mask(s, defsO, put, asJSON(key, ""))
-+			return t
-+		})
-+	}
-+	if !ok {
-+		return []byte(Preview(string(body), o))
-+	}
-+	edits = append(edits, defEdits...)
-+	if len(signed) == 0 {
-+		return withEdits(body, edits)
-+	}
-+	var remask *strings.Replacer
-+	if len(seen) > 0 {
-+		remask = replacerOf(seen)
-+	}
-+	var signedEdits []strEdit
-+	if walkFlags(body, &ri, flagSigned, 0, walkLog{edits: &signedEdits}, func(flags uint8, key, s string) string {
-+		if keepFlags(flags, key, s) || flags&flagSigned == 0 {
-+			return s
-+		}
-+		t := s
-+		if remask != nil {
-+			t = remask.Replace(s)
-+		}
-+		ko := Options{Secrets: o.Secrets, Route: o.Route}
-+		t, _ = apply(t, peekSentSpans(sentKnown, t, ko, func() []span { return knownSpans(t, ko) }), basePut, o)
-+		return t
-+	}) {
-+		edits = append(edits, signedEdits...)
-+	}
-+	return withEdits(body, edits)
++	return p.disk.get(k)
 +}
 diff --git a/pkg/redact/redact.go b/pkg/redact/redact.go
 new file mode 100644

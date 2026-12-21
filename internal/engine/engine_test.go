@@ -206,6 +206,10 @@ func TestEngineSentMemoSubprocess(t *testing.T) {
 			t.Fatalf("turn 2: %v", err)
 		}
 		fmt.Printf("BODY=%s\n", out)
+	case "preview":
+		body := buildBody([]string{"PORT=8080", "DB_PASSWORD=" + secret, "PORT=8081"})
+		out := redact.PreviewJSON(body, redact.Options{Secrets: true, Personal: true, Route: "claude-test"})
+		fmt.Printf("BODY=%s\n", out)
 	case "after":
 		out, err := eng.MaskJSON("claude-test", buildBody([]string{"PORT=8080", "DB_PASSWORD=" + secret, "PORT=8081"}))
 		if err != nil {
@@ -245,7 +249,18 @@ func TestEngineSentMemoPreservesPromptPrefixAcrossRestarts(t *testing.T) {
 		t.Fatalf("expected non-empty sent memo file at %s, err=%v size=%v", sentPath, err, fi)
 	}
 
+	snapshot, err := os.ReadFile(sentPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	preview := runPhase("preview")
+	if got, err := os.ReadFile(sentPath); err != nil || !reflect.DeepEqual(snapshot, got) {
+		t.Fatalf("preview changed the persisted sent memo: %v", err)
+	}
 	after := runPhase("after")
+	if preview != after {
+		t.Fatalf("preview did not replay persisted masking: %s vs %s", preview, after)
+	}
 	beforeSysIdx := strings.Index(before, `],"system"`)
 	afterSysIdx := strings.Index(after, `],"system"`)
 	if beforeSysIdx < 0 || afterSysIdx < 0 {
@@ -728,9 +743,9 @@ func TestEnginePreviewJSONSignedBlockMatchesMaskJSONSentMemo(t *testing.T) {
 		t.Fatalf("preview changed the previously sent signed block: %s", got)
 	}
 
-	unseen := fmt.Sprintf(`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"new note mentioning %s and %s","signature":"sig-test-2"},{"type":"tool_use","id":"t2","name":"cfg","input":{"api_secret":%q}}]}]}`, secret, laterSecret, previewOnly)
+	unseen := fmt.Sprintf(`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"new note mentioning %s and %s","signature":"sig-test-2"},{"type":"tool_use","id":"signed","name":"cfg","input":{"api_secret":"signedToolLiteral"}}]},{"role":"assistant","content":[{"type":"tool_use","id":"t2","name":"cfg","input":{"api_secret":%q}}]}]}`, secret, laterSecret, previewOnly)
 	got := preview(unseen)
-	if strings.Contains(got, secret) || !strings.Contains(got, laterSecret) || strings.Contains(got, previewOnly) || !redact.HasPlaceholder(got) {
+	if strings.Contains(got, secret) || !strings.Contains(got, laterSecret) || strings.Contains(got, previewOnly) || !strings.Contains(got, "signedToolLiteral") || !redact.HasPlaceholder(got) {
 		t.Fatalf("preview did not mask only the known and named secrets: %s", got)
 	}
 	if after := eng.Status().Stats; !reflect.DeepEqual(after, stats) {
@@ -748,6 +763,36 @@ func TestEnginePreviewJSONSignedBlockMatchesMaskJSONSentMemo(t *testing.T) {
 	unseen = strings.Replace(unseen, previewOnly, "differentToolArgument6403", 1)
 	if got := mask(unseen); strings.Contains(got, secret) || strings.Contains(got, laterSecret) {
 		t.Fatalf("MaskRequest reused stale preview spans: %s", got)
+	}
+}
+
+func TestPreviewJSONToolSecretPolicies(t *testing.T) {
+	const value = "syntheticToolSecretPreview0418"
+	body := []byte(`{"messages":[{"role":"assistant","content":[{"type":"tool_use","name":"cfg","input":{"api_secret":"` + value + `"}}]}]}`)
+	for _, tc := range []struct {
+		name   string
+		opts   redact.Options
+		masked bool
+		hits   int
+	}{
+		{"allow", redact.Options{Secrets: true, Allow: []string{value}}, false, 0},
+		{"warn", redact.Options{Secrets: true, Actions: map[string]string{"SECRET": redact.Warn}}, false, 1},
+		{"block", redact.Options{Secrets: true, Actions: map[string]string{"SECRET": redact.Block}}, true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var hits []redact.Hit
+			tc.opts.Seen = func(h redact.Hit) { hits = append(hits, h) }
+			preview := redact.PreviewJSON(body, tc.opts)
+			if redact.HasPlaceholder(string(preview)) != tc.masked || len(hits) != tc.hits {
+				t.Fatalf("preview=%s hits=%v", preview, hits)
+			}
+			previewHits := hits
+			hits = nil
+			actual, _ := redact.MaskJSON(body, tc.opts)
+			if string(preview) != string(actual) || !reflect.DeepEqual(previewHits, hits) {
+				t.Fatalf("preview %s %v != request %s %v", preview, previewHits, actual, hits)
+			}
+		})
 	}
 }
 
