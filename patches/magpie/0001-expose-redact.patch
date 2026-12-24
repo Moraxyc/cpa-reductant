@@ -1,7 +1,8 @@
 diff --git a/internal/redact/allowkept.go b/internal/redact/allowkept.go
+index 2c458e1..34c0ecf 100644
 --- a/internal/redact/allowkept.go
 +++ b/internal/redact/allowkept.go
-@@ -52,7 +52,7 @@
+@@ -52,7 +52,7 @@ func keptValue(v string) uint64 {
  
  // maskedBefore says v was masked in the text text hashes to, and keeps
  // that remembered past the next turnover.
@@ -10,7 +11,7 @@ diff --git a/internal/redact/allowkept.go b/internal/redact/allowkept.go
  	k := keptKey{text, keptValue(v)}
  	allowKept.Lock()
  	defer allowKept.Unlock()
-@@ -60,7 +60,9 @@
+@@ -60,7 +60,9 @@ func maskedBefore(text uint64, v string) bool {
  		return true
  	}
  	if _, ok := allowKept.old[k]; ok {
@@ -22,41 +23,40 @@ diff --git a/internal/redact/allowkept.go b/internal/redact/allowkept.go
  	}
  	return false
 diff --git a/internal/redact/json.go b/internal/redact/json.go
+index a60014b..e81fbd2 100644
 --- a/internal/redact/json.go
 +++ b/internal/redact/json.go
-@@ -1892,6 +1892,16 @@
- // Anthropic answers 400 "Invalid `signature` in `thinking` block".
- func MaskJSON(body []byte, o Options) ([]byte, int) {
- 	o.sent = true
-+	return maskJSON(body, o)
-+}
-+
+@@ -1932,6 +1932,14 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
+ 	return out, n
+ }
+ 
 +func PreviewJSON(body []byte, o Options) []byte {
 +	o.preview = &previewHistory{}
-+	out, _ := maskJSON(body, o)
++	o.keys = takeKeys()
++	defer giveKeys(o.keys)
++	out, _, _ := maskJSON(body, o, nil)
 +	return out
 +}
 +
-+func maskJSON(body []byte, o Options) ([]byte, int) {
- 	signed, args, defs := scan(body)
- 	ri := buildRootIndex(signed, args, defs)
- 	masked := func(flags uint8, key, s string) bool {
-@@ -1984,6 +1994,9 @@
+ // maskJSON is MaskJSON, passing over the messages pass knows nothing is in
+ // and remembering those it finds nothing in (cleanmemo.go). It says no,
+ // with nothing masked yet, where what it passes over may be masked by what
+@@ -2047,6 +2055,9 @@ func maskJSON(body []byte, o Options, pass *cleanPass) ([]byte, int, bool) {
  		})
  	}
  	if !ok {
 +		if o.preview != nil {
-+			return []byte(Preview(string(body), o)), 0
++			return []byte(Preview(string(body), o)), 0, true
 +		}
  		t, n := Mask(string(body), o)
- 		return []byte(t), n
+ 		return []byte(t), n, true
  	}
-@@ -2023,17 +2036,17 @@
+@@ -2089,17 +2100,17 @@ func maskJSON(body []byte, o Options, pass *cleanPass) ([]byte, int, bool) {
  // vendor wrote of its own can be one masked in another conversation
  // (13800138000 is in many).
  func maskSigned(s string, remask *remasker, curKey []byte, o Options) (string, int) {
--	ko := Options{Secrets: o.Secrets, Route: o.Route}
-+	ko := Options{Secrets: o.Secrets, Route: o.Route, preview: o.preview}
+-	ko := Options{Secrets: o.Secrets, Route: o.Route, keys: o.keys}
++	ko := Options{Secrets: o.Secrets, Route: o.Route, keys: o.keys, preview: o.preview}
  	known, judged := sentPeek(sentSigned, s, ko)
  	if !judged && len(s) >= minKnown {
  		if _, before := sentPeek(sentSignedAsBefore, s, ko); before || asSentBefore(s, remask, ko) {
@@ -73,9 +73,10 @@ diff --git a/internal/redact/json.go b/internal/redact/json.go
  	if remask != nil {
  		swaps = remask.find(s, at)
 diff --git a/internal/redact/known.go b/internal/redact/known.go
+index b7fe54b..3e60b91 100644
 --- a/internal/redact/known.go
 +++ b/internal/redact/known.go
-@@ -983,7 +983,9 @@
+@@ -967,7 +967,9 @@ func restoreSentKnown(s string, o Options, sp []span) []span {
  		v := s[f.start:f.end]
  		if f.by == ByKnown {
  			if f.cat != "" || o.unsourcedPluginKind(f.kind) {
@@ -83,10 +84,10 @@ diff --git a/internal/redact/known.go b/internal/redact/known.go
 +				if o.preview == nil {
 +					addKnownSourceLocked(v, knownSource{kind: f.kind, cat: f.cat, by: knownByPlugin, score: f.score})
 +				}
- 				out[i].origin = knownByPlugin
+ 				sp[i].origin = knownByPlugin
  			}
  			continue
-@@ -992,7 +994,9 @@
+@@ -976,7 +978,9 @@ func restoreSentKnown(s string, o Options, sp []span) []span {
  		if !ok {
  			continue
  		}
@@ -94,10 +95,10 @@ diff --git a/internal/redact/known.go b/internal/redact/known.go
 +		if o.preview == nil {
 +			addKnownSourceLocked(v, knownSource{kind: f.kind, cat: f.cat, by: by, score: f.score})
 +		}
- 		out[i].by = ByKnown
- 		out[i].origin = by
+ 		sp[i].by = ByKnown
+ 		sp[i].origin = by
  	}
-@@ -1029,6 +1033,22 @@
+@@ -1002,6 +1006,22 @@ func sentLegacyHeaderSafe(o Options) bool {
  	return len(o.PluginKinds) == 0 && len(o.ExtraModels) == 0 && len(o.CatOn) == 0
  }
  
@@ -120,7 +121,7 @@ diff --git a/internal/redact/known.go b/internal/redact/known.go
  // sentPeek is what sentSpans has of s under what, if it has it, and
  // nothing found for it when it hasn't: sentSpans then finds and keeps it.
  // For a text with no legacy header (sentSigned, sentSignedAsBefore).
-@@ -1038,13 +1058,7 @@
+@@ -1011,13 +1031,7 @@ func sentPeek(what byte, s string, o Options) ([]span, bool) {
  	}
  	sk := sentKeyFor(key(), s, what, o, false)
  	sentMemo.Lock()
@@ -135,7 +136,7 @@ diff --git a/internal/redact/known.go b/internal/redact/known.go
  	sentMemo.Unlock()
  	if !ok {
  		return nil, false
-@@ -1072,6 +1086,14 @@
+@@ -1045,6 +1059,14 @@ func sentHad(what byte, s string, o Options) bool {
  	}
  	sentMemo.Lock()
  	defer sentMemo.Unlock()
@@ -150,7 +151,7 @@ diff --git a/internal/redact/known.go b/internal/redact/known.go
  	loadSent()
  	for _, k := range keys {
  		if _, ok := sentMemo.cur.get(k); ok {
-@@ -1112,24 +1134,11 @@
+@@ -1088,24 +1110,11 @@ func sentSpans(what byte, s string, o Options, find func() []span) []span {
  	curKey := key()
  	sk := sentKeyFor(curKey, s, what, o, false)
  	sentMemo.Lock()
@@ -178,7 +179,7 @@ diff --git a/internal/redact/known.go b/internal/redact/known.go
  	}
  	var sp []span
  	if ok {
-@@ -1159,6 +1168,9 @@
+@@ -1135,6 +1144,9 @@ func sentSpans(what byte, s string, o Options, find func() []span) []span {
  		return sp
  	}
  	sp = find()
@@ -189,9 +190,10 @@ diff --git a/internal/redact/known.go b/internal/redact/known.go
  	if knownOnes {
  		stored = sentKnownStored(sp)
 diff --git a/internal/redact/putback.go b/internal/redact/putback.go
+index ec2b763..5dc9e61 100644
 --- a/internal/redact/putback.go
 +++ b/internal/redact/putback.go
-@@ -243,7 +243,7 @@
+@@ -243,7 +243,7 @@ func rememberPutBack(keys []string) {
  
  // putBackAt says magpie put s[a:b] back where it stands in s, a text of a
  // turn the vendor signed, as the agent sends it back.
@@ -200,7 +202,7 @@ diff --git a/internal/redact/putback.go b/internal/redact/putback.go
  	c := "^" + s[:a]
  	if a >= restoredWindow {
  		c = "~" + s[a-restoredWindow:a]
-@@ -251,6 +251,10 @@
+@@ -251,6 +251,10 @@ func putBackAt(curKey []byte, s string, a, b int) bool {
  	sk := sentKeyFor(curKey, putBackKey(c, s[a:b]), sentRestored, Options{}, false)
  	sentMemo.Lock()
  	defer sentMemo.Unlock()
@@ -212,9 +214,10 @@ diff --git a/internal/redact/putback.go b/internal/redact/putback.go
  	if _, ok := sentMemo.cur.get(sk); ok {
  		return true
 diff --git a/internal/redact/redact.go b/internal/redact/redact.go
+index c3a224b..c035478 100644
 --- a/internal/redact/redact.go
 +++ b/internal/redact/redact.go
-@@ -140,7 +140,8 @@
+@@ -145,7 +145,8 @@ type Options struct {
  	// sent is masking for a vendor (Mask, MaskJSON): a text masked
  	// before on Route has the model's finds and the known values it had
  	// then (sentSpans)
@@ -224,7 +227,7 @@ diff --git a/internal/redact/redact.go b/internal/redact/redact.go
  	// modelDone says withModel already asked Model and ExtraModels for this
  	// request: MaskJSON's fallback masks the body as text without asking
  	// them again
-@@ -1041,6 +1042,9 @@
+@@ -1065,6 +1066,9 @@ func makeRoom() {
  // put is how o sends a value: as its placeholder, or as a made-up key of
  // its form (Shape).
  func (o Options) put() func(kind, v string) string {
@@ -234,7 +237,7 @@ diff --git a/internal/redact/redact.go b/internal/redact/redact.go
  	if o.Shape {
  		return standIn(o.shaped)
  	}
-@@ -1325,6 +1329,11 @@
+@@ -1401,6 +1405,11 @@ func Mask(s string, o Options) (string, int) {
  // user name its made-up name, an IP address its public-ip- name), which
  // isn't kept for Restore or as a value seen before (known.go).
  func Preview(s string, o Options) string {
@@ -246,7 +249,7 @@ diff --git a/internal/redact/redact.go b/internal/redact/redact.go
  	put := tag
  	if o.Shape {
  		put = func(kind, v string) string {
-@@ -1347,8 +1356,7 @@
+@@ -1423,8 +1432,7 @@ func Preview(s string, o Options) string {
  		}
  		return tagOrShape(kind, v)
  	}
@@ -256,7 +259,7 @@ diff --git a/internal/redact/redact.go b/internal/redact/redact.go
  }
  
  // mask swaps what o covers in s for what put makes of each value.
-@@ -1454,11 +1462,13 @@
+@@ -1530,14 +1538,16 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool)
  	}
  	// after the rules', so where a rule finds the same value it keeps the
  	// kind it has always had
@@ -264,6 +267,9 @@ diff --git a/internal/redact/redact.go b/internal/redact/redact.go
 +	if o.sent || o.preview != nil {
  		// the model was asked about raw
  		now := append(modelSpans(raw, o), pluginSpans(raw, o)...)
+ 		if len(now) > 0 {
+ 			o.touch()
+ 		}
  		kept := sentSpans(sentModel, raw, o, func() []span { return now })
 -		learnLate(raw, now, kept, o, escaped)
 +		if o.sent {
@@ -272,7 +278,7 @@ diff --git a/internal/redact/redact.go b/internal/redact/redact.go
  		found = append(found, kept...)
  		found = append(found, sentSpans(sentKnown, s, o, func() []span { return knownSpans(s, o) })...)
  	} else {
-@@ -2154,7 +2164,7 @@
+@@ -2250,7 +2260,7 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
  	keptWild := 0
  	// a text sent on a route keeps what was masked in it before, Never
  	// mask added since or not (allowkept.go): its hash, once one is needed
@@ -281,7 +287,7 @@ diff --git a/internal/redact/redact.go b/internal/redact/redact.go
  	var text uint64
  	textOf := func() uint64 {
  		if text == 0 {
-@@ -2198,7 +2208,7 @@
+@@ -2294,7 +2304,7 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
  			// in full, whatever the user named its kind
  			kind = ""
  		}
@@ -290,7 +296,7 @@ diff --git a/internal/redact/redact.go b/internal/redact/redact.go
  			if o.allowsWhole(v) {
  				kept = max(kept, f.end)
  			} else {
-@@ -2234,7 +2244,7 @@
+@@ -2334,7 +2344,7 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
  		} else {
  			b.WriteString(h.Placeholder)
  		}
@@ -300,9 +306,10 @@ diff --git a/internal/redact/redact.go b/internal/redact/redact.go
  		}
  		if o.Seen != nil {
 diff --git a/internal/redact/sent_file.go b/internal/redact/sent_file.go
+index dccebfd..cd5b9f1 100644
 --- a/internal/redact/sent_file.go
 +++ b/internal/redact/sent_file.go
-@@ -533,3 +533,31 @@
+@@ -556,3 +556,31 @@ func decodeSentAt(whole []byte) (sentGen, int, error) {
  	}
  	return g, len(whole) - len(b), nil
  }
@@ -336,7 +343,7 @@ diff --git a/internal/redact/sent_file.go b/internal/redact/sent_file.go
 +}
 diff --git a/pkg/redact/redact.go b/pkg/redact/redact.go
 new file mode 100644
-index 0000000..4f3d9a1
+index 0000000..0bc8c10
 --- /dev/null
 +++ b/pkg/redact/redact.go
 @@ -0,0 +1,61 @@

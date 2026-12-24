@@ -1043,3 +1043,51 @@ func TestEngineTracksUnresolvedPlaceholders(t *testing.T) {
 		t.Fatalf("expected stream writer Unresolved()=1, got %d", sw.Unresolved())
 	}
 }
+
+func TestEnginePreviewJSONDoesNotPopulateCleanMemo(t *testing.T) {
+	const (
+		route  = "preview-clean-memo-route"
+		secret = "qwkxnvRplmztHgfydcBjnk8492"
+	)
+	secrets := true
+	eng := New(&config.Config{Secrets: &secrets, KeyPath: filepath.Join(t.TempDir(), "key")})
+	defer eng.Close()
+	ctx := context.Background()
+
+	// Exceed Magpie's 32 KiB cleanMemo threshold so MaskJSON would cache clean
+	// messages if PreviewJSON did not bypass cleanOf.
+	padding := strings.Repeat("benign context text ", 1800)
+	largeBody := []byte(`{"model":"` + route + `","messages":[{"role":"user","content":"` + padding + secret + `"}]}`)
+	if len(largeBody) < 32<<10 {
+		t.Fatalf("test body too short for cleanMemo threshold: %d bytes", len(largeBody))
+	}
+
+	prev, err := eng.PreviewWithOptions(ctx, PreviewRequest{
+		Text:  string(largeBody),
+		Mode:  PreviewModeJSON,
+		Model: route,
+	})
+	if err != nil {
+		t.Fatalf("PreviewWithOptions: %v", err)
+	}
+	if !strings.Contains(prev.Masked, secret) {
+		t.Fatalf("expected unseen value to remain unmasked in initial preview")
+	}
+
+	teachBody := []byte(`{"model":"` + route + `","messages":[{"role":"user","content":"DB_PASSWORD=` + secret + `"}]}`)
+	taught, err := eng.MaskRequest(ctx, RequestMeta{Model: route, Route: route}, teachBody)
+	if err != nil {
+		t.Fatalf("teach MaskRequest: %v", err)
+	}
+	if strings.Contains(string(taught), secret) {
+		t.Fatalf("expected secret masked while teaching known store: %s", taught)
+	}
+
+	masked, err := eng.MaskRequest(ctx, RequestMeta{Model: route, Route: route}, largeBody)
+	if err != nil {
+		t.Fatalf("large MaskRequest: %v", err)
+	}
+	if strings.Contains(string(masked), secret) {
+		t.Fatalf("MaskRequest skipped message cached as clean by PreviewJSON")
+	}
+}
