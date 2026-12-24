@@ -90,8 +90,8 @@ github.com/pelletier/go-toml/v2 v2.4.3-0.20260624044523-35f78d5908f1 h1:gIZQQ2+w
 github.com/pelletier/go-toml/v2 v2.4.3-0.20260624044523-35f78d5908f1/go.mod h1:2gIqNv+qfxSVS7cM2xJQKtLSTLUE9V8t9Stt+h56mCY=
 github.com/pkg/errors v0.9.1 h1:FEBLx1zS214owpjy7qsBeixbURkuhQAwrK5UwLGTwt4=
 github.com/pkg/errors v0.9.1/go.mod h1:bwawxfHBFNV+L2hUp1rHADufV3IMtnDRdf1r5NINEl0=
-github.com/router-for-me/CLIProxyAPI/v8 v8.1.35 h1:qWw2i4jhL2PSXaXPE7lP4PxGhflpEt5XbifITgNvnjU=
-github.com/router-for-me/CLIProxyAPI/v8 v8.1.35/go.mod h1:KlnbJiEsRCGsthZx8r4fsF3XA56kkQKa9bGOCX3I+40=
+github.com/router-for-me/CLIProxyAPI/v8 v8.1.37 h1:XliWMMCKn7iIL9uzeYfY7HfWN9t8LcVBr1hNKRW1MR8=
+github.com/router-for-me/CLIProxyAPI/v8 v8.1.37/go.mod h1:KlnbJiEsRCGsthZx8r4fsF3XA56kkQKa9bGOCX3I+40=
 github.com/secure-systems-lab/go-securesystemslib v0.9.1 h1:nZZaNz4DiERIQguNy0cL5qTdn9lR8XKHf4RUyG1Sx3g=
 github.com/secure-systems-lab/go-securesystemslib v0.9.1/go.mod h1:np53YzT0zXGMv6x4iEWc9Z59uR+x+ndLwCLqPYpLXVU=
 github.com/shibumi/go-pathspec v1.3.0 h1:QUyMZhFo0Md5B8zV8x2tesohbb5kfbpTi9rBnKh5dkI=
