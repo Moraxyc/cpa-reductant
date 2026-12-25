@@ -23,6 +23,7 @@ type interceptSession struct {
 	captureID      uint64
 	hostCallbackID string
 	callerScope    string
+	given          []string
 	startedAt      time.Time
 
 	streamInit   bool
@@ -120,7 +121,7 @@ func (p *Plugin) handleRequestInterceptBefore(req requestInterceptRequest) plugi
 	modelEnabled := p.engine.Config().ResolvePolicy(protocol, model).Model.Enabled
 	ctx, cancel := p.withHostContext(req.HostCallbackID, modelEnabled)
 	defer cancel()
-	masked, err := p.engine.MaskRequest(ctx, engine.RequestMeta{
+	masked, given, err := p.engine.MaskRequestWithGiven(ctx, engine.RequestMeta{
 		Route:          model,
 		Protocol:       protocol,
 		Model:          model,
@@ -148,6 +149,7 @@ func (p *Plugin) handleRequestInterceptBefore(req requestInterceptRequest) plugi
 		captureID:      captureID,
 		hostCallbackID: req.HostCallbackID,
 		callerScope:    callerScope,
+		given:          given,
 		startedAt:      time.Now(),
 	})
 	return pluginapi.RequestInterceptResponse{Body: masked}
@@ -171,6 +173,7 @@ func (p *Plugin) handleResponseInterceptAfter(req responseInterceptRequest) plug
 		HostCallbackID: callbackID,
 		CaptureID:      sess.captureID,
 		CallerScope:    sess.callerScope,
+		Given:          sess.given,
 	}, req.ResponseHeaders.Get("Content-Type"), req.Body)
 	if restoredCount == 0 && bytes.Equal(restored, req.Body) {
 		return pluginapi.ResponseInterceptResponse{}
@@ -186,6 +189,9 @@ func (s *interceptSession) initStream(eng *engine.Engine, respHeaders http.Heade
 	s.contentType = respHeaders.Get("Content-Type")
 	s.buffer = &sseBuffer{headers: writerHeadersForStream(respHeaders, s.protocol, "")}
 	s.writer = eng.NewStreamWriterForScope(s.buffer, s.callerScope, s.protocol, s.model)
+	if len(s.given) > 0 {
+		s.writer.Given(s.given)
+	}
 	s.normalizer = streamPayloadNormalizer{
 		exitProtocol: s.protocol,
 		contentType:  s.contentType,

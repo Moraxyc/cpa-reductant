@@ -646,3 +646,122 @@ func TestInterceptorFallbackInteractionsAgentStreamAndCleanup(t *testing.T) {
 		t.Fatalf("expected error capture entry on failed request, got %+v", snap.Entries)
 	}
 }
+
+func TestInterceptorGivenAndMediaKeepURLs(t *testing.T) {
+	const (
+		secretA = "XKJQWNPLM-ADPT-GIVEN-A-4102"
+		secretB = "ZMRTVBCHF-ADPT-GIVEN-B-8209"
+	)
+	host := newFakeHost(nil)
+	p := NewPlugin(engine.New(&config.Config{
+		Words: []string{secretA, secretB},
+	}), host)
+	defer p.Shutdown()
+
+	// Mask request A and request B (non-streaming Claude).
+	maskReq := func(reqID, protocol, model, body string) string {
+		t.Helper()
+		raw, err := p.Dispatch(pluginabi.MethodRequestInterceptBefore, mustJSON(t, requestInterceptRequest{
+			RequestInterceptRequest: pluginapi.RequestInterceptRequest{
+				RequestID:      reqID,
+				SourceFormat:   protocol,
+				Model:          model,
+				RequestedModel: model,
+				Stream:         false,
+				Body:           []byte(body),
+			},
+		}))
+		if err != nil {
+			t.Fatalf("intercept before %s: %v", reqID, err)
+		}
+		return string(raw.(pluginapi.RequestInterceptResponse).Body)
+	}
+
+	maskedA := maskReq("req-given-a", config.ProtocolClaude, "claude-sonnet-test", `{"messages":[{"role":"user","content":"`+secretA+`"}]}`)
+	var docA map[string]any
+	if err := json.Unmarshal([]byte(maskedA), &docA); err != nil {
+		t.Fatalf("decode maskedA: %v", err)
+	}
+	phA := docA["messages"].([]any)[0].(map[string]any)["content"].(string)
+
+	maskedB := maskReq("req-given-b", config.ProtocolClaude, "claude-sonnet-test", `{"messages":[{"role":"user","content":"`+secretB+`"}]}`)
+	var docB map[string]any
+	if err := json.Unmarshal([]byte(maskedB), &docB); err != nil {
+		t.Fatalf("decode maskedB: %v", err)
+	}
+	phB := docB["messages"].([]any)[0].(map[string]any)["content"].(string)
+
+	miscopy := func(ph string) string {
+		b := []byte(ph)
+		pos := len(b) - 3
+		if b[pos] == 'a' {
+			b[pos] = 'b'
+		} else {
+			b[pos] = 'a'
+		}
+		return string(b)
+	}
+	typoA := miscopy(phA)
+	typoB := miscopy(phB)
+
+	// Response for req-given-a restores its own miscopied placeholder and leaves req-given-b's miscopied placeholder untouched.
+	afterA, err := p.Dispatch(pluginabi.MethodResponseInterceptAfter, mustJSON(t, responseInterceptRequest{
+		ResponseInterceptRequest: pluginapi.ResponseInterceptRequest{
+			Kind:            pluginapi.ResponseInterceptKindExecution,
+			RequestID:       "req-given-a",
+			SourceFormat:    config.ProtocolClaude,
+			Model:           "claude-sonnet-test",
+			RequestedModel:  "claude-sonnet-test",
+			ResponseHeaders: http.Header{"Content-Type": {"application/json"}},
+			Body:            []byte(`{"content":[{"type":"text","text":"a=` + typoA + ` b=` + typoB + `"}]}`),
+		},
+	}))
+	if err != nil {
+		t.Fatalf("intercept after A: %v", err)
+	}
+	bodyA := string(afterA.(pluginapi.ResponseInterceptResponse).Body)
+	if !strings.Contains(bodyA, "a="+secretA) || strings.Contains(bodyA, secretB) {
+		t.Fatalf("expected req-given-a to restore only typoA, got %s", bodyA)
+	}
+
+	// Media protocol (openai-image) keeps URLs un-restored with %5F while restoring revised_prompt.
+	maskedImg := maskReq("req-img-urls", config.ProtocolOpenAIImage, "gpt-image-1", `{"prompt":"draw `+secretA+`"}`)
+	var imgDoc map[string]any
+	if err := json.Unmarshal([]byte(maskedImg), &imgDoc); err != nil {
+		t.Fatalf("decode maskedImg: %v", err)
+	}
+	imgPrompt := imgDoc["prompt"].(string)
+	imgPH := strings.TrimPrefix(imgPrompt, "draw ")
+	escapedImgPH := strings.ReplaceAll(imgPH, "_", "%5F")
+
+	afterImg, err := p.Dispatch(pluginabi.MethodResponseInterceptAfter, mustJSON(t, responseInterceptRequest{
+		ResponseInterceptRequest: pluginapi.ResponseInterceptRequest{
+			Kind:            pluginapi.ResponseInterceptKindExecution,
+			RequestID:       "req-img-urls",
+			SourceFormat:    config.ProtocolOpenAIImage,
+			Model:           "gpt-image-1",
+			RequestedModel:  "gpt-image-1",
+			ResponseHeaders: http.Header{"Content-Type": {"application/json"}},
+			Body:            []byte(`{"data":[{"url":"https://cdn.example/img.png?k=` + imgPH + `","revised_prompt":"draw ` + imgPH + `"}]}`),
+		},
+	}))
+	if err != nil {
+		t.Fatalf("intercept after image: %v", err)
+	}
+	imgBody := string(afterImg.(pluginapi.ResponseInterceptResponse).Body)
+	var imgResp struct {
+		Data []struct {
+			URL           string `json:"url"`
+			RevisedPrompt string `json:"revised_prompt"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(imgBody), &imgResp); err != nil || len(imgResp.Data) != 1 {
+		t.Fatalf("decode image response: err=%v body=%s", err, imgBody)
+	}
+	if imgResp.Data[0].RevisedPrompt != "draw "+secretA {
+		t.Fatalf("expected revised_prompt restored, got %q", imgResp.Data[0].RevisedPrompt)
+	}
+	if strings.Contains(imgResp.Data[0].URL, secretA) || !strings.Contains(imgResp.Data[0].URL, escapedImgPH) {
+		t.Fatalf("expected image URL to stay un-restored with %%5F, got %q", imgResp.Data[0].URL)
+	}
+}

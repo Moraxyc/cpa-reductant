@@ -506,3 +506,24 @@ func (sw *scopedStreamWriter) Unresolved() int {
 	}
 	return sw.inner.Unresolved()
 }
+
+func (sw *scopedStreamWriter) Given(placeholders []string) {
+	if sw.bypass || sw.inner == nil || len(placeholders) == 0 {
+		return
+	}
+	allowed := make([]string, 0, len(placeholders))
+	for _, p := range placeholders {
+		if sw.vault.Allows(sw.scope, p) {
+			allowed = append(allowed, p)
+		}
+	}
+	if len(allowed) > 0 {
+		sw.inner.Given(allowed)
+	}
+}
+
+func (sw *scopedStreamWriter) KeepURLs() {
+	if sw.inner != nil {
+		sw.inner.KeepURLs()
+	}
+}

@@ -17,6 +17,8 @@ type StreamWriter interface {
 	Finish()
 	Put() map[string]int
 	Unresolved() int
+	Given(placeholders []string)
+	KeepURLs()
 }
 
 // placeholderStore decouples stream restoration and scope isolation from

@@ -64,8 +64,9 @@ type managementRequest struct {
 
 type modelRequest struct {
 	pluginapi.HostModelExecutionRequest
-	HostCallbackID string `json:"host_callback_id"`
-	CaptureID      uint64 `json:"-"`
+	HostCallbackID string   `json:"host_callback_id"`
+	CaptureID      uint64   `json:"-"`
+	Given          []string `json:"-"`
 }
 
 type streamUpdate struct {
@@ -333,7 +334,7 @@ func (p *Plugin) DispatchRequest(method string, request Request) (any, error) {
 				return nil, err
 			}
 			headers := streamResponseHeaders(upstream.Headers, masked.ExitProtocol, masked.Alt)
-			go p.forwardStream(upstream.StreamID, req.StreamID, masked.ExitProtocol, masked.Model, masked.HostCallbackID, masked.CallerScope, masked.Alt, headers, masked.CaptureID)
+			go p.forwardStream(upstream.StreamID, req.StreamID, masked.ExitProtocol, masked.Model, masked.HostCallbackID, masked.CallerScope, masked.Alt, headers, masked.CaptureID, masked.Given)
 			return map[string]any{"headers": headers}, nil
 		}
 		var reply pluginapi.HostModelExecutionResponse
@@ -347,6 +348,7 @@ func (p *Plugin) DispatchRequest(method string, request Request) (any, error) {
 			HostCallbackID: masked.HostCallbackID,
 			CaptureID:      masked.CaptureID,
 			CallerScope:    masked.CallerScope,
+			Given:          masked.Given,
 		}, reply.Headers.Get("Content-Type"), reply.Body)
 		return pluginapi.ExecutorResponse{
 			Payload: restored,

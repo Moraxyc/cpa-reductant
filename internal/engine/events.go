@@ -18,6 +18,7 @@ type RequestMeta struct {
 	HostCallbackID string
 	CaptureID      uint64
 	CallerScope    string
+	Given          []string
 }
 
 // EventHit is a sanitized record of a single matched item (never holds plaintext).

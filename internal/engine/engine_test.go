@@ -1106,3 +1106,231 @@ func TestEnginePreviewJSONDoesNotPopulateCleanMemo(t *testing.T) {
 		t.Fatalf("MaskRequest skipped message cached as clean by PreviewJSON")
 	}
 }
+
+func miscopyPlaceholder(t *testing.T, ph string) string {
+	t.Helper()
+	if len(ph) < 14 || !strings.HasPrefix(ph, "{{") || !strings.HasSuffix(ph, "}}") {
+		t.Fatalf("unexpected placeholder format: %q", ph)
+	}
+	b := []byte(ph)
+	pos := len(b) - 3 // last hash character before "}}"
+	if b[pos] == 'a' {
+		b[pos] = 'b'
+	} else {
+		b[pos] = 'a'
+	}
+	return string(b)
+}
+
+func TestCollectGivenPlaceholdersOrder(t *testing.T) {
+	hits := []redact.Hit{
+		{Placeholder: "{{EMAIL_img00001}}"},
+		{Placeholder: "{{PHONE_img00002}}", Action: redact.Warn},
+		{Placeholder: "{{SECRET_txt00001}}"},
+		{Placeholder: "{{SECRET_txt00002}}", Action: redact.Block},
+		{Placeholder: "{{TERM_txt00003}}"},
+	}
+	got := collectGivenPlaceholders(hits, 2)
+	want := []string{"{{SECRET_txt00001}}", "{{TERM_txt00003}}", "{{EMAIL_img00001}}"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("collectGivenPlaceholders = %v, want %v", got, want)
+	}
+}
+
+func TestRestoreGivenMiscopiedAndCrossRequest(t *testing.T) {
+	const (
+		secretA = "SYNTHETIC-GIVEN-REQ-A-7192"
+		secretB = "SYNTHETIC-GIVEN-REQ-B-8304"
+	)
+	cfg, err := config.Parse([]byte("words:\n  - " + secretA + "\n  - " + secretB + "\n"))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	eng := New(cfg)
+	defer eng.Close()
+
+	maskedA, givenA, err := eng.MaskRequestWithGiven(context.Background(), RequestMeta{
+		Protocol: config.ProtocolClaude,
+		Model:    "claude-test",
+	}, []byte(`{"messages":[{"role":"user","content":"`+secretA+`"}]}`))
+	if err != nil {
+		t.Fatalf("mask A: %v", err)
+	}
+	phA := termPlaceholderRE.FindString(string(maskedA))
+	if phA == "" || len(givenA) != 1 || givenA[0] != phA {
+		t.Fatalf("unexpected A placeholder/given: ph=%q given=%v", phA, givenA)
+	}
+
+	maskedB, givenB, err := eng.MaskRequestWithGiven(context.Background(), RequestMeta{
+		Protocol: config.ProtocolClaude,
+		Model:    "claude-test",
+	}, []byte(`{"messages":[{"role":"user","content":"`+secretB+`"}]}`))
+	if err != nil {
+		t.Fatalf("mask B: %v", err)
+	}
+	phB := termPlaceholderRE.FindString(string(maskedB))
+	if phB == "" || len(givenB) != 1 || givenB[0] != phB {
+		t.Fatalf("unexpected B placeholder/given: ph=%q given=%v", phB, givenB)
+	}
+
+	typoA := miscopyPlaceholder(t, phA)
+	typoB := miscopyPlaceholder(t, phB)
+
+	// Same request: Given(givenA) restores miscopied A and rejects miscopied B.
+	restoredA, countA := eng.RestoreResponseWithMeta(RequestMeta{
+		Protocol: config.ProtocolClaude,
+		Model:    "claude-test",
+		Given:    givenA,
+	}, "application/json", []byte(`{"reply":"a=`+typoA+` b=`+typoB+`"}`))
+	if countA != 1 || !strings.Contains(string(restoredA), "a="+secretA) || strings.Contains(string(restoredA), secretB) {
+		t.Fatalf("expected only same-request miscopied A restored: count=%d body=%s", countA, restoredA)
+	}
+
+	// Without Given: miscopied A is NOT restored.
+	restoredNoGiven, countNoGiven := eng.RestoreResponseWithMeta(RequestMeta{
+		Protocol: config.ProtocolClaude,
+		Model:    "claude-test",
+	}, "application/json", []byte(`{"reply":"a=`+typoA+`"}`))
+	if countNoGiven != 0 || strings.Contains(string(restoredNoGiven), secretA) {
+		t.Fatalf("expected miscopied placeholder ignored without Given: count=%d body=%s", countNoGiven, restoredNoGiven)
+	}
+
+	// Streaming SSE with Given(givenA) restores miscopied A and rejects miscopied B.
+	buf := &restoreBuffer{header: http.Header{"Content-Type": {"text/event-stream"}}}
+	sw := eng.NewStreamWriterForScope(buf, "", config.ProtocolClaude, "claude-test")
+	sw.Given(givenA)
+	chunk := "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"a=" + typoA + " b=" + typoB + "\"}}\n\n"
+	if _, err := sw.Write([]byte(chunk)); err != nil {
+		t.Fatalf("stream write: %v", err)
+	}
+	sw.Finish()
+	if !strings.Contains(buf.String(), "a="+secretA) || strings.Contains(buf.String(), secretB) {
+		t.Fatalf("unexpected stream Given restore: %s", buf.String())
+	}
+
+	// ScopeIsolation: scopedStreamWriter filters unauthorized placeholders passed to Given.
+	scopedCfg, err := config.Parse([]byte("words:\n  - " + secretA + "\n  - " + secretB + "\nscope_isolation: true\n"))
+	if err != nil {
+		t.Fatalf("parse scoped: %v", err)
+	}
+	scopedEng := New(scopedCfg)
+	defer scopedEng.Close()
+	_, scopedGivenA, err := scopedEng.MaskRequestWithGiven(context.Background(), RequestMeta{
+		Protocol:    config.ProtocolClaude,
+		Model:       "claude-test",
+		CallerScope: "tenant-a",
+	}, []byte(`{"text":"`+secretA+`"}`))
+	if err != nil {
+		t.Fatalf("scoped mask A: %v", err)
+	}
+	_, _, err = scopedEng.MaskRequestWithGiven(context.Background(), RequestMeta{
+		Protocol:    config.ProtocolClaude,
+		Model:       "claude-test",
+		CallerScope: "tenant-b",
+	}, []byte(`{"text":"`+secretB+`"}`))
+	if err != nil {
+		t.Fatalf("scoped mask B: %v", err)
+	}
+	// Tenant A restores its own miscopied placeholder.
+	scopedOutA, scopedCntA := scopedEng.RestoreResponseWithMeta(RequestMeta{
+		Protocol:    config.ProtocolClaude,
+		Model:       "claude-test",
+		CallerScope: "tenant-a",
+		Given:       scopedGivenA,
+	}, "application/json", []byte(`{"reply":"`+typoA+`"}`))
+	if scopedCntA != 1 || !strings.Contains(string(scopedOutA), secretA) {
+		t.Fatalf("expected scoped tenant-a to restore own miscopied placeholder: count=%d body=%s", scopedCntA, scopedOutA)
+	}
+	// Tenant B cannot restore Tenant A's miscopied placeholder even if scopedGivenA were supplied.
+	scopedOutB, scopedCntB := scopedEng.RestoreResponseWithMeta(RequestMeta{
+		Protocol:    config.ProtocolClaude,
+		Model:       "claude-test",
+		CallerScope: "tenant-b",
+		Given:       scopedGivenA,
+	}, "application/json", []byte(`{"reply":"`+typoA+`"}`))
+	if scopedCntB != 0 || strings.Contains(string(scopedOutB), secretA) {
+		t.Fatalf("scoped tenant-b leaked tenant-a via Given: count=%d body=%s", scopedCntB, scopedOutB)
+	}
+}
+
+func TestRestoreKeepURLsForImageAndVideoProtocols(t *testing.T) {
+	const secret = "SYNTHETIC-MEDIA-URL-SECRET-4910"
+	for _, scopeIsolation := range []bool{false, true} {
+		name := "unscoped"
+		if scopeIsolation {
+			name = "scoped"
+		}
+		t.Run(name, func(t *testing.T) {
+			cfgYAML := "words:\n  - " + secret + "\n"
+			if scopeIsolation {
+				cfgYAML += "scope_isolation: true\n"
+			}
+			cfg, err := config.Parse([]byte(cfgYAML))
+			if err != nil {
+				t.Fatalf("parse: %v", err)
+			}
+			eng := New(cfg)
+			defer eng.Close()
+
+			scope := ""
+			if scopeIsolation {
+				scope = "media-tenant"
+			}
+			masked, given, err := eng.MaskRequestWithGiven(context.Background(), RequestMeta{
+				Protocol:    config.ProtocolOpenAIImage,
+				Model:       "gpt-image-1",
+				CallerScope: scope,
+			}, []byte(`{"prompt":"draw `+secret+`"}`))
+			if err != nil {
+				t.Fatalf("mask: %v", err)
+			}
+			ph := termPlaceholderRE.FindString(string(masked))
+			if ph == "" {
+				t.Fatalf("expected placeholder, got %s", masked)
+			}
+			escapedPH := strings.ReplaceAll(ph, "_", "%5F")
+			reply := []byte(`{"data":[{"url":"https://cdn.example/out.png?q=` + ph + `","video_url":"https://cdn.example/out.mp4?q=` + ph + `","revised_prompt":"draw ` + ph + `"}]}`)
+
+			for _, proto := range []string{config.ProtocolOpenAIImage, config.ProtocolOpenAIVideo} {
+				out, count := eng.RestoreResponseWithMeta(RequestMeta{
+					Protocol:    proto,
+					Model:       "gpt-image-1",
+					CallerScope: scope,
+					Given:       given,
+				}, "application/json", reply)
+				var decoded struct {
+					Data []struct {
+						URL           string `json:"url"`
+						VideoURL      string `json:"video_url"`
+						RevisedPrompt string `json:"revised_prompt"`
+					} `json:"data"`
+				}
+				if err := json.Unmarshal(out, &decoded); err != nil || len(decoded.Data) != 1 {
+					t.Fatalf("%s decode: err=%v out=%s", proto, err, out)
+				}
+				item := decoded.Data[0]
+				if count != 1 || item.RevisedPrompt != "draw "+secret {
+					t.Fatalf("%s expected revised_prompt restored (count=1): count=%d item=%+v", proto, count, item)
+				}
+				for _, u := range []string{item.URL, item.VideoURL} {
+					if strings.Contains(u, secret) || !strings.Contains(u, escapedPH) {
+						t.Fatalf("%s URL should stay un-restored with %%5F: %q", proto, u)
+					}
+				}
+			}
+
+			// Chat protocols keep normal URL restoration behavior.
+			for _, proto := range []string{config.ProtocolOpenAI, config.ProtocolClaude} {
+				out, count := eng.RestoreResponseWithMeta(RequestMeta{
+					Protocol:    proto,
+					Model:       "gpt-4o",
+					CallerScope: scope,
+					Given:       given,
+				}, "application/json", reply)
+				if count != 3 || !strings.Contains(string(out), "https://cdn.example/out.png?q="+secret) {
+					t.Fatalf("%s expected chat URL restored: count=%d out=%s", proto, count, out)
+				}
+			}
+		})
+	}
+}

@@ -40,7 +40,7 @@ func (p *Plugin) prepareModelRequest(request executorRequest, stream bool) (mode
 	modelEnabled := p.engine.Config().ResolvePolicy(entryProtocol, request.Model).Model.Enabled
 	ctx, cancel := p.withHostContext(request.HostCallbackID, modelEnabled)
 	defer cancel()
-	masked, err := p.engine.MaskRequest(ctx, engine.RequestMeta{
+	masked, given, err := p.engine.MaskRequestWithGiven(ctx, engine.RequestMeta{
 		Route:          request.Model,
 		Protocol:       entryProtocol,
 		Model:          request.Model,
@@ -65,6 +65,7 @@ func (p *Plugin) prepareModelRequest(request executorRequest, stream bool) (mode
 	return modelRequest{
 		HostCallbackID: request.HostCallbackID,
 		CaptureID:      captureID,
+		Given:          given,
 		HostModelExecutionRequest: pluginapi.HostModelExecutionRequest{
 			EntryProtocol: entryProtocol,
 			ExitProtocol:  exitProtocol,
@@ -80,9 +81,9 @@ func (p *Plugin) prepareModelRequest(request executorRequest, stream bool) (mode
 	}, nil
 }
 
-func (p *Plugin) forwardStream(upstreamID, outputID, exitProtocol, model, callbackID, callerScope, alt string, headers http.Header, captureID uint64) {
+func (p *Plugin) forwardStream(upstreamID, outputID, exitProtocol, model, callbackID, callerScope, alt string, headers http.Header, captureID uint64, given []string) {
 	update := streamUpdate{StreamID: outputID}
-	if err := p.restoreStream(upstreamID, outputID, exitProtocol, model, callbackID, callerScope, alt, headers, captureID); err != nil {
+	if err := p.restoreStream(upstreamID, outputID, exitProtocol, model, callbackID, callerScope, alt, headers, captureID, given); err != nil {
 		update.Error = err.Error()
 		var abiErr *pluginabi.Error
 		if errors.As(err, &abiErr) && abiErr != nil {
@@ -92,13 +93,16 @@ func (p *Plugin) forwardStream(upstreamID, outputID, exitProtocol, model, callba
 	_ = p.host.Call(pluginabi.MethodHostStreamClose, update, nil)
 }
 
-func (p *Plugin) restoreStream(upstreamID, outputID, exitProtocol, model, callbackID, callerScope, alt string, headers http.Header, captureID uint64) error {
+func (p *Plugin) restoreStream(upstreamID, outputID, exitProtocol, model, callbackID, callerScope, alt string, headers http.Header, captureID uint64, given []string) error {
 	start := time.Now()
 	stream := pluginapi.HostModelStreamCloseRequest{StreamID: upstreamID}
 	defer func() { _ = p.host.Call(pluginabi.MethodHostModelStreamClose, stream, nil) }()
 
 	buffer := &sseBuffer{headers: writerHeadersForStream(headers, exitProtocol, alt)}
 	writer := p.engine.NewStreamWriterForScope(buffer, callerScope, exitProtocol, model)
+	if len(given) > 0 {
+		writer.Given(given)
+	}
 	contentType := headers.Get("Content-Type")
 	normalizer := streamPayloadNormalizer{
 		exitProtocol: exitProtocol,

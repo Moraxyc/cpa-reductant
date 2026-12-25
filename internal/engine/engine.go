@@ -753,7 +753,40 @@ func (e *Engine) MaskJSONContext(ctx context.Context, route string, body []byte)
 	return e.MaskRequest(ctx, RequestMeta{Route: route, Model: route}, body)
 }
 
-func (e *Engine) MaskRequest(ctx context.Context, meta RequestMeta, body []byte) (out []byte, err error) {
+func (e *Engine) MaskRequest(ctx context.Context, meta RequestMeta, body []byte) ([]byte, error) {
+	out, _, err := e.MaskRequestWithGiven(ctx, meta, body)
+	return out, err
+}
+
+func collectGivenPlaceholders(hits []redact.Hit, imageHitCount int) []string {
+	if len(hits) == 0 {
+		return nil
+	}
+	if imageHitCount < 0 {
+		imageHitCount = 0
+	}
+	if imageHitCount > len(hits) {
+		imageHitCount = len(hits)
+	}
+	// Put text placeholders first and image-drawn placeholders last so Magpie's
+	// Writer.Given prioritizes OCR-drawn placeholders in its trailing window.
+	out := make([]string, 0, len(hits))
+	appendRange := func(slice []redact.Hit) {
+		for _, h := range slice {
+			if h.Placeholder != "" && h.Action != redact.Warn && h.Action != redact.Block {
+				out = append(out, h.Placeholder)
+			}
+		}
+	}
+	appendRange(hits[imageHitCount:])
+	appendRange(hits[:imageHitCount])
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func (e *Engine) MaskRequestWithGiven(ctx context.Context, meta RequestMeta, body []byte) (out []byte, given []string, err error) {
 	start := time.Now()
 	e.lockKeyPath()
 	cfg := e.Config().ResolvePolicy(meta.Protocol, meta.Model)
@@ -779,6 +812,7 @@ func (e *Engine) MaskRequest(ctx context.Context, meta RequestMeta, body []byte)
 			dur := time.Since(start)
 			durMS := float64(dur.Microseconds()) / 1000.0
 			out = nil
+			given = nil
 			err = fmt.Errorf("redaction panic: %v", rec)
 			e.stats.recordMaskError(meta.Protocol, meta.Model, len(body), dur)
 			e.touchActivity()
@@ -904,24 +938,19 @@ func (e *Engine) MaskRequest(ctx context.Context, meta RequestMeta, body []byte)
 			"model":    meta.Model,
 			"error":    requestErr.Error(),
 		})
-		return nil, requestErr
+		return nil, nil, requestErr
 	}
 
 	e.stats.recordMask(meta.Protocol, meta.Model, len(body), hits, blocked, dur)
 	e.touchActivity()
 
-	if !blocked && e.scopes != nil && meta.CallerScope != "" {
+	if !blocked {
+		given = collectGivenPlaceholders(hits, imageHitCount)
+	}
+	if !blocked && len(given) > 0 && e.scopes != nil && meta.CallerScope != "" {
 		baseCfg := e.Config()
 		if baseCfg != nil && baseCfg.ScopeIsolation {
-			var placeholders []string
-			for _, h := range hits {
-				if h.Placeholder != "" && h.Action != redact.Warn && h.Action != redact.Block {
-					placeholders = append(placeholders, h.Placeholder)
-				}
-			}
-			if len(placeholders) > 0 {
-				e.scopes.Record(meta.CallerScope, placeholders...)
-			}
+			e.scopes.Record(meta.CallerScope, given...)
 		}
 	}
 
@@ -995,7 +1024,7 @@ func (e *Engine) MaskRequest(ctx context.Context, meta RequestMeta, body []byte)
 			"model":    meta.Model,
 			"hits":     len(hits),
 		})
-		return nil, ErrBlocked
+		return nil, nil, ErrBlocked
 	}
 	if warnCount > 0 {
 		e.logEvent("warn", meta.HostCallbackID, "cpa-reductant passed warned sensitive values", map[string]any{
@@ -1005,7 +1034,7 @@ func (e *Engine) MaskRequest(ctx context.Context, meta RequestMeta, body []byte)
 			"mask_count": maskCount,
 		})
 	}
-	return masked, nil
+	return masked, given, nil
 }
 
 func (e *Engine) RestoreJSON(body []byte) []byte {
@@ -1061,6 +1090,9 @@ func (e *Engine) RestoreResponseWithMeta(meta RequestMeta, contentType string, b
 	}
 	buf := &restoreBuffer{header: hdr}
 	w := e.NewStreamWriterForScope(buf, meta.CallerScope, meta.Protocol, meta.Model)
+	if len(meta.Given) > 0 {
+		w.Given(meta.Given)
+	}
 	_, _ = w.Write(body)
 	w.Finish()
 
@@ -1307,18 +1339,34 @@ func (e *Engine) NewStreamWriter(w http.ResponseWriter) *redact.Writer {
 	return redact.NewWriter(w)
 }
 
+func shouldKeepURLs(protocol string) bool {
+	switch config.NormalizeProtocol(protocol) {
+	case config.ProtocolOpenAIImage, config.ProtocolOpenAIVideo:
+		return true
+	default:
+		return false
+	}
+}
+
 func (e *Engine) NewStreamWriterForScope(w http.ResponseWriter, scope, protocol, model string) StreamWriter {
 	store := e.store
 	if store == nil {
 		store = magpiePlaceholderStore{}
 	}
+	var sw StreamWriter
 	if e != nil && e.scopes != nil && strings.TrimSpace(scope) != "" {
 		baseCfg := e.Config()
 		if baseCfg != nil && baseCfg.ScopeIsolation {
 			policyCfg := baseCfg.ResolvePolicy(protocol, model)
 			shape := policyCfg != nil && policyCfg.Shape
-			return e.scopes.WrapWriter(w, store, scope, shape)
+			sw = e.scopes.WrapWriter(w, store, scope, shape)
 		}
 	}
-	return store.NewWriter(w)
+	if sw == nil {
+		sw = store.NewWriter(w)
+	}
+	if shouldKeepURLs(protocol) {
+		sw.KeepURLs()
+	}
+	return sw
 }
