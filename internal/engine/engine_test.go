@@ -767,7 +767,7 @@ func TestEnginePreviewJSONSignedBlockMatchesMaskJSONSentMemo(t *testing.T) {
 	teach := func(value string) {
 		t.Helper()
 		body := fmt.Sprintf(`{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"cfg","input":{"api_secret":%q}}]}]}`, value)
-		if got := mask(body); strings.Contains(got, value) || !redact.HasPlaceholder(got) {
+		if got := mask(body); strings.Contains(got, value) || !hasPlaceholder(got) {
 			t.Fatalf("tool argument was not masked: %s", got)
 		}
 	}
@@ -784,7 +784,7 @@ func TestEnginePreviewJSONSignedBlockMatchesMaskJSONSentMemo(t *testing.T) {
 
 	unseen := fmt.Sprintf(`{"messages":[{"role":"assistant","content":[{"type":"thinking","thinking":"new note mentioning %s and %s","signature":"sig-test-2"},{"type":"tool_use","id":"signed","name":"cfg","input":{"api_secret":"signedToolLiteral"}}]},{"role":"assistant","content":[{"type":"tool_use","id":"t2","name":"cfg","input":{"api_secret":%q}}]}]}`, secret, laterSecret, previewOnly)
 	got := preview(unseen)
-	if strings.Contains(got, secret) || !strings.Contains(got, laterSecret) || strings.Contains(got, previewOnly) || !strings.Contains(got, "signedToolLiteral") || !redact.HasPlaceholder(got) {
+	if strings.Contains(got, secret) || !strings.Contains(got, laterSecret) || strings.Contains(got, previewOnly) || !strings.Contains(got, "signedToolLiteral") || !hasPlaceholder(got) {
 		t.Fatalf("preview did not mask only the known and named secrets: %s", got)
 	}
 	if after := eng.Status().Stats; !reflect.DeepEqual(after, stats) {
@@ -805,6 +805,21 @@ func TestEnginePreviewJSONSignedBlockMatchesMaskJSONSentMemo(t *testing.T) {
 	}
 }
 
+func hasPlaceholder(s string) bool {
+	for i := 0; i < len(s); {
+		j := strings.Index(s[i:], "{{")
+		if j < 0 {
+			return false
+		}
+		i += j
+		if redact.PlaceholderLen(s[i:]) > 0 {
+			return true
+		}
+		i += 2
+	}
+	return false
+}
+
 func TestPreviewJSONToolSecretPolicies(t *testing.T) {
 	const value = "syntheticToolSecretPreview0418"
 	body := []byte(`{"messages":[{"role":"assistant","content":[{"type":"tool_use","name":"cfg","input":{"api_secret":"` + value + `"}}]}]}`)
@@ -822,7 +837,7 @@ func TestPreviewJSONToolSecretPolicies(t *testing.T) {
 			var hits []redact.Hit
 			tc.opts.Seen = func(h redact.Hit) { hits = append(hits, h) }
 			preview := redact.PreviewJSON(body, tc.opts)
-			if redact.HasPlaceholder(string(preview)) != tc.masked || len(hits) != tc.hits {
+			if hasPlaceholder(string(preview)) != tc.masked || len(hits) != tc.hits {
 				t.Fatalf("preview=%s hits=%v", preview, hits)
 			}
 			previewHits := hits

@@ -20,7 +20,7 @@ index 0000000..52fd3e6
 +	return cmd
 +}
 diff --git a/internal/imgmask/osascript_darwin.go b/internal/imgmask/osascript_darwin.go
-index af58f58..9b29d5d 100644
+index 0af902e..9b29d5d 100644
 --- a/internal/imgmask/osascript_darwin.go
 +++ b/internal/imgmask/osascript_darwin.go
 @@ -14,8 +14,6 @@ import (
@@ -32,7 +32,7 @@ index af58f58..9b29d5d 100644
  )
  
  // platform is macOS's own reader, Vision's text recognition, for a build
-@@ -102,7 +100,7 @@ func (jxa) Read(img *image.RGBA) ([]Line, error) {
+@@ -102,10 +100,10 @@ func (jxa) Read(img *image.RGBA) ([]Line, error) {
  	}
  	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
  	defer cancel()
@@ -40,7 +40,11 @@ index af58f58..9b29d5d 100644
 +	cmd := execCommandContext(ctx, "/usr/bin/osascript", "-l", "JavaScript", "-e", jxaScript, f.Name(), strconv.Itoa(img.Rect.Dx()), strconv.Itoa(img.Rect.Dy()))
  	var stderr strings.Builder
  	cmd.Stderr = &stderr
- 	out, err := cmd.Output()
+-	out, err := proc.OutputOf(cmd)
++	out, err := cmd.Output()
+ 	if err != nil {
+ 		msg := strings.TrimSpace(stderr.String())
+ 		if msg == "" {
 diff --git a/internal/imgmask/ppocr.go b/internal/imgmask/ppocr.go
 index 952e9c5..e6ad30f 100644
 --- a/internal/imgmask/ppocr.go
@@ -139,7 +143,7 @@ index 952e9c5..e6ad30f 100644
  		return ppEngine{}
  	}
 diff --git a/internal/imgmask/tesseract_other.go b/internal/imgmask/tesseract_other.go
-index 49ed60c..5f53c45 100644
+index 58918ec..5f53c45 100644
 --- a/internal/imgmask/tesseract_other.go
 +++ b/internal/imgmask/tesseract_other.go
 @@ -13,8 +13,6 @@ import (
@@ -155,12 +159,12 @@ index 49ed60c..5f53c45 100644
  	}
  	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
  	defer cancel()
--	out, err := proc.CommandContext(ctx, path, "--list-langs").Output()
+-	out, err := proc.OutputOf(proc.CommandContext(ctx, path, "--list-langs"))
 +	out, err := execCommandContext(ctx, path, "--list-langs").Output()
  	if err != nil {
  		return nil
  	}
-@@ -53,7 +51,7 @@ func (t tesseract) Read(img *image.RGBA) ([]Line, error) {
+@@ -53,11 +51,11 @@ func (t tesseract) Read(img *image.RGBA) ([]Line, error) {
  	}
  	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
  	defer cancel()
@@ -169,6 +173,11 @@ index 49ed60c..5f53c45 100644
  	cmd.Stdin = &in
  	var stderr strings.Builder
  	cmd.Stderr = &stderr
+-	out, err := proc.OutputOf(cmd)
++	out, err := cmd.Output()
+ 	if err != nil {
+ 		msg := strings.TrimSpace(stderr.String())
+ 		if msg == "" {
 diff --git a/internal/pii/ocr.go b/internal/pii/ocr.go
 index 1db3c10..335be5c 100644
 --- a/internal/pii/ocr.go
