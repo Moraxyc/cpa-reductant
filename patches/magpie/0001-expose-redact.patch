@@ -73,10 +73,10 @@ index 8627276..9f14bdb 100644
  	if remask != nil {
  		swaps = remask.find(s, at)
 diff --git a/internal/redact/known.go b/internal/redact/known.go
-index b723d97..ba74315 100644
+index 4c12bed..ed63a60 100644
 --- a/internal/redact/known.go
 +++ b/internal/redact/known.go
-@@ -1007,7 +1007,9 @@ func restoreSentKnown(s string, o Options, sp []span) []span {
+@@ -1024,7 +1024,9 @@ func restoreSentKnown(s string, o Options, sp []span) []span {
  		v := s[f.start:f.end]
  		if f.by == ByKnown {
  			if f.cat != "" || o.unsourcedPluginKind(f.kind) {
@@ -87,7 +87,7 @@ index b723d97..ba74315 100644
  				sp[i].origin = knownByPlugin
  			}
  			continue
-@@ -1016,7 +1018,9 @@ func restoreSentKnown(s string, o Options, sp []span) []span {
+@@ -1033,7 +1035,9 @@ func restoreSentKnown(s string, o Options, sp []span) []span {
  		if !ok {
  			continue
  		}
@@ -98,7 +98,7 @@ index b723d97..ba74315 100644
  		sp[i].by = ByKnown
  		sp[i].origin = by
  	}
-@@ -1042,6 +1046,22 @@ func sentLegacyHeaderSafe(o Options) bool {
+@@ -1059,6 +1063,22 @@ func sentLegacyHeaderSafe(o Options) bool {
  	return len(o.PluginKinds) == 0 && len(o.ExtraModels) == 0 && len(o.CatOn) == 0
  }
  
@@ -121,7 +121,7 @@ index b723d97..ba74315 100644
  // sentPeek is what sentSpans has of s under what, if it has it, and
  // nothing found for it when it hasn't: sentSpans then finds and keeps it.
  // For a text with no legacy header (sentSigned, sentSignedAsBefore).
-@@ -1051,13 +1071,7 @@ func sentPeek(what byte, s string, o Options) ([]span, bool) {
+@@ -1068,13 +1088,7 @@ func sentPeek(what byte, s string, o Options) ([]span, bool) {
  	}
  	sk := sentKeyFor(key(), s, what, o, false)
  	sentMemo.Lock()
@@ -136,7 +136,7 @@ index b723d97..ba74315 100644
  	sentMemo.Unlock()
  	if !ok {
  		return nil, false
-@@ -1085,6 +1099,14 @@ func sentHad(what byte, s string, o Options) bool {
+@@ -1102,6 +1116,14 @@ func sentHad(what byte, s string, o Options) bool {
  	}
  	sentMemo.Lock()
  	defer sentMemo.Unlock()
@@ -151,7 +151,7 @@ index b723d97..ba74315 100644
  	loadSent()
  	for _, k := range keys {
  		if _, ok := sentMemo.cur.get(k); ok {
-@@ -1128,24 +1150,11 @@ func sentSpans(what byte, s string, o Options, find func() []span) []span {
+@@ -1145,24 +1167,11 @@ func sentSpans(what byte, s string, o Options, find func() []span) []span {
  	curKey := key()
  	sk := sentKeyFor(curKey, s, what, o, false)
  	sentMemo.Lock()
@@ -179,7 +179,7 @@ index b723d97..ba74315 100644
  	}
  	var sp []span
  	if ok {
-@@ -1175,6 +1184,9 @@ func sentSpans(what byte, s string, o Options, find func() []span) []span {
+@@ -1192,6 +1201,9 @@ func sentSpans(what byte, s string, o Options, find func() []span) []span {
  		return sp
  	}
  	sp = find()
@@ -214,7 +214,7 @@ index 0eefd4d..c941a92 100644
  	if _, ok := sentMemo.cur.get(sk); ok {
  		return true
 diff --git a/internal/redact/redact.go b/internal/redact/redact.go
-index dd69130..4773717 100644
+index 8b427e8..5815e5b 100644
 --- a/internal/redact/redact.go
 +++ b/internal/redact/redact.go
 @@ -145,7 +145,8 @@ type Options struct {
@@ -227,7 +227,7 @@ index dd69130..4773717 100644
  	// modelDone says withModel already asked Model and ExtraModels for this
  	// request: MaskJSON's fallback masks the body as text without asking
  	// them again
-@@ -1090,6 +1091,9 @@ func makeRoom() {
+@@ -1161,6 +1162,9 @@ func makeRoom() {
  // put is how o sends a value: as its placeholder, or as a made-up key of
  // its form (Shape).
  func (o Options) put() func(kind, v string) string {
@@ -237,29 +237,7 @@ index dd69130..4773717 100644
  	if o.Shape {
  		return standIn(o.shaped)
  	}
-@@ -1426,6 +1430,11 @@ func Mask(s string, o Options) (string, int) {
- // user name its made-up name, an IP address its public-ip- name), which
- // isn't kept for Restore or as a value seen before (known.go).
- func Preview(s string, o Options) string {
-+	out, _ := mask(s, withModel(o, []string{s}), o.previewPut(), false)
-+	return out
-+}
-+
-+func (o Options) previewPut() func(kind, v string) string {
- 	put := tag
- 	if o.Shape {
- 		put = func(kind, v string) string {
-@@ -1448,8 +1457,7 @@ func Preview(s string, o Options) string {
- 		}
- 		return tagOrShape(kind, v)
- 	}
--	out, _ := mask(s, withModel(o, []string{s}), put, false)
--	return out
-+	return put
- }
- 
- // mask swaps what o covers in s for what put makes of each value.
-@@ -1555,14 +1563,16 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool)
+@@ -1644,14 +1648,16 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool)
  	}
  	// after the rules', so where a rule finds the same value it keeps the
  	// kind it has always had
@@ -278,7 +256,7 @@ index dd69130..4773717 100644
  		found = append(found, kept...)
  		found = append(found, sentSpans(sentKnown, s, o, func() []span { return knownSpans(s, o) })...)
  	} else {
-@@ -2315,7 +2325,7 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
+@@ -2404,7 +2410,7 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
  	keptWild := 0
  	// a text sent on a route keeps what was masked in it before, Never
  	// mask added since or not (allowkept.go): its hash, once one is needed
@@ -287,7 +265,7 @@ index dd69130..4773717 100644
  	var text uint64
  	textOf := func() uint64 {
  		if text == 0 {
-@@ -2359,7 +2369,7 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
+@@ -2448,7 +2454,7 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
  			// in full, whatever the user named its kind
  			kind = ""
  		}
@@ -296,7 +274,7 @@ index dd69130..4773717 100644
  			if o.allowsWhole(v) {
  				kept = max(kept, f.end)
  			} else {
-@@ -2399,7 +2409,7 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
+@@ -2488,7 +2494,7 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
  		} else {
  			b.WriteString(h.Placeholder)
  		}
@@ -306,10 +284,10 @@ index dd69130..4773717 100644
  		}
  		if o.Seen != nil {
 diff --git a/internal/redact/sent_file.go b/internal/redact/sent_file.go
-index dccebfd..cd5b9f1 100644
+index 76a5cb1..aec3d87 100644
 --- a/internal/redact/sent_file.go
 +++ b/internal/redact/sent_file.go
-@@ -556,3 +556,31 @@ func decodeSentAt(whole []byte) (sentGen, int, error) {
+@@ -558,3 +558,31 @@ func decodeSentAt(whole []byte) (sentGen, int, error) {
  	}
  	return g, len(whole) - len(b), nil
  }

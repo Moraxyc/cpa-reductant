@@ -89,7 +89,7 @@ jobs:
 
             magpie_changed_files=$(
               changed_files yetone/magpie "$(jq -er '.magpie.rev' sources.json)" "$magpie_rev" \
-                '^((internal/(redact|pii|imgmask|ppocr|settings|lazyre|steady))/|go[.](mod|sum)$)'
+                '^((internal/(redact|pii|imgmask|ppocr|settings|lazyre|steady|fileid|shelf))/|go[.](mod|sum)$)'
             )
           fi
 
