@@ -23,9 +23,10 @@ import (
 )
 
 const (
-	fallbackMirrorHost = "hf-mirror.com"
-	downloadRetryWait  = time.Hour
-	downloadStallWait  = 60 * time.Second
+	fallbackMirrorHost  = "hf-mirror.com"
+	downloadRetryWait   = time.Hour
+	downloadStallWait   = 60 * time.Second
+	downloadMaxUnpinned = int64(256 << 20)
 )
 
 // weightProvisioner decouples on-disk weight layout resolution and async
@@ -427,8 +428,12 @@ func (d *weightDownloader[F]) fetchOne(ctx context.Context, rawURL, dst string, 
 			have = 0
 		}
 	}
+	most := size
+	if size < 0 {
+		most = downloadMaxUnpinned
+	}
 	if size < 0 || have < size {
-		got, err := d.downloadRange(ctx, rawURL, part, have, done)
+		got, err := d.downloadRange(ctx, rawURL, part, have, most, done)
 		if err != nil {
 			return err
 		}
@@ -449,7 +454,7 @@ func (d *weightDownloader[F]) fetchOne(ctx context.Context, rawURL, dst string, 
 	return os.Rename(part, dst)
 }
 
-func (d *weightDownloader[F]) downloadRange(ctx context.Context, rawURL, part string, from int64, done *atomic.Int64) (int64, error) {
+func (d *weightDownloader[F]) downloadRange(ctx context.Context, rawURL, part string, from, most int64, done *atomic.Int64) (int64, error) {
 	reqCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
@@ -477,6 +482,12 @@ func (d *weightDownloader[F]) downloadRange(ctx context.Context, rawURL, part st
 		return from, fmt.Errorf("unexpected HTTP status %s", resp.Status)
 	}
 
+	if most >= 0 && resp.ContentLength > 0 && from+resp.ContentLength > most {
+		_ = os.Remove(part)
+		done.Store(0)
+		return 0, fmt.Errorf("response size %d exceeds limit of %d bytes", from+resp.ContentLength, most)
+	}
+
 	out, err := os.OpenFile(part, flags, 0o644)
 	if err != nil {
 		return from, err
@@ -500,6 +511,12 @@ func (d *weightDownloader[F]) downloadRange(ctx context.Context, rawURL, part st
 		k, rerr := resp.Body.Read(buf)
 		if k > 0 {
 			stall.Reset(stallWait)
+			if most >= 0 && n+int64(k) > most {
+				_ = out.Close()
+				_ = os.Remove(part)
+				done.Store(0)
+				return 0, fmt.Errorf("response exceeded limit of %d bytes", most)
+			}
 			if _, werr := out.Write(buf[:k]); werr != nil {
 				_ = out.Close()
 				return n, werr

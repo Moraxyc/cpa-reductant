@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -596,6 +597,127 @@ func TestAutoDownloadResumeAndMirrorFallback(t *testing.T) {
 	if primaryHits.Load() == 0 {
 		t.Fatal("expected primary server to be tried before mirror fallback")
 	}
+}
+
+func TestDownloadSizeCapAbortsAndFallsBack(t *testing.T) {
+	want := []byte("exact-pinned-weight-data")
+	sum := sha256.Sum256(want)
+	wantSHA := hex.EncodeToString(sum[:])
+
+	t.Run("chunked_stream_exceeding_limit_aborts_and_falls_back", func(t *testing.T) {
+		var sentBytes atomic.Int64
+		oversized := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			flusher, _ := w.(http.Flusher)
+			chunk := bytes.Repeat([]byte("x"), 32<<10)
+			for range 256 {
+				if r.Context().Err() != nil {
+					return
+				}
+				n, err := w.Write(chunk)
+				sentBytes.Add(int64(n))
+				if flusher != nil {
+					flusher.Flush()
+				}
+				if err != nil {
+					return
+				}
+			}
+		}))
+		defer oversized.Close()
+
+		good := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write(want)
+		}))
+		defer good.Close()
+
+		dir := t.TempDir()
+		dl := newModelDownloader()
+		dl.files = []guard.PinnedFile{
+			{Path: "int8/model_int8.onnx", Size: int64(len(want)), SHA: wantSHA},
+		}
+		dl.urlsFor = func(_ string, f guard.PinnedFile) []string {
+			return []string{oversized.URL + "/" + f.Path, good.URL + "/" + f.Path}
+		}
+
+		if err := dl.install(context.Background(), dir, ""); err != nil {
+			t.Fatalf("install failed despite good fallback: %v", err)
+		}
+		got, err := os.ReadFile(filepath.Join(versionedModelDir(dir), "model_int8.onnx"))
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("downloaded file mismatch: got=%q err=%v", got, err)
+		}
+		if _, err := os.Stat(filepath.Join(versionedModelDir(dir), "model_int8.onnx.part")); !os.IsNotExist(err) {
+			t.Fatalf("expected no lingering .part file, stat err=%v", err)
+		}
+		if sentBytes.Load() >= 4<<20 {
+			t.Fatalf("expected oversized stream to abort early, server sent %d bytes", sentBytes.Load())
+		}
+	})
+
+	t.Run("content_length_and_resumed_range_exceeding_limit_cleans_part", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			preSeed []byte
+			handler http.HandlerFunc
+		}{
+			{
+				name: "content_length",
+				handler: func(w http.ResponseWriter, r *http.Request) {
+					body := bytes.Repeat([]byte("a"), len(want)+16)
+					w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write(body)
+				},
+			},
+			{
+				name:    "resumed_range_chunked",
+				preSeed: want[:8],
+				handler: func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(http.StatusPartialContent)
+					if f, ok := w.(http.Flusher); ok {
+						f.Flush()
+					}
+					_, _ = w.Write(bytes.Repeat([]byte("b"), len(want)))
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				srv := httptest.NewServer(tc.handler)
+				defer srv.Close()
+
+				dir := t.TempDir()
+				vdir := versionedModelDir(dir)
+				if err := os.MkdirAll(vdir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				part := filepath.Join(vdir, "model_int8.onnx.part")
+				if len(tc.preSeed) > 0 {
+					if err := os.WriteFile(part, tc.preSeed, 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+
+				dl := newModelDownloader()
+				dl.files = []guard.PinnedFile{
+					{Path: "int8/model_int8.onnx", Size: int64(len(want)), SHA: wantSHA},
+				}
+				dl.urlsFor = func(_ string, f guard.PinnedFile) []string {
+					return []string{srv.URL + "/" + f.Path}
+				}
+
+				err := dl.install(context.Background(), dir, "")
+				if err == nil || !strings.Contains(err.Error(), "limit") {
+					t.Fatalf("expected size limit error, got %v", err)
+				}
+				if _, statErr := os.Stat(part); !os.IsNotExist(statErr) {
+					t.Fatalf("expected .part to be removed on size overflow, stat err=%v", statErr)
+				}
+				if dl.done.Load() != 0 {
+					t.Fatalf("expected done bytes reset to 0, got %d", dl.done.Load())
+				}
+			})
+		}
+	})
 }
 
 func BenchmarkGuardRealBERTForward4KB(b *testing.B) {
