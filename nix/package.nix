@@ -19,7 +19,7 @@ buildGoModule (finalAttrs: {
     ];
   };
 
-  vendorHash = "sha256-tyHP675TejHmMWYv4v2tL+xRgS6rtv8TRvueUDVywvc=";
+  vendorHash = "sha256-rhn6jz/e8SskjyCIXnggTXrXpLgyvlRDUcd7B1lPWuI=";
   proxyVendor = true;
 
   postPatch = ''
