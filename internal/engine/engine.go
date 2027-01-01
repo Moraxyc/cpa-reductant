@@ -856,14 +856,16 @@ func (e *Engine) MaskRequestWithGiven(ctx context.Context, meta RequestMeta, bod
 		var imageHits []redact.Hit
 		var total, masked int
 		var unreadErr error
-		input, imageHits, total, masked, imageUnread, unreadErr = e.images.MaskImages(body, options)
+		input, imageHits, total, masked, imageUnread, unreadErr = e.images.MaskImages(ctx, body, options)
 		e.stats.recordImages(total, masked, imageUnread)
 		imageHitCount = len(imageHits)
 		hits = append(hits, imageHits...)
 		for _, h := range imageHits {
 			blocked = blocked || h.Action == redact.Block
 		}
-		if imageUnread > 0 {
+		if total > 0 && ctx.Err() != nil {
+			imageErr = ctx.Err()
+		} else if imageUnread > 0 {
 			if cfg.Images.Strict {
 				cause := ErrImageUnread
 				if errors.Is(unreadErr, imgmask.ErrNoReader) {
@@ -929,7 +931,7 @@ func (e *Engine) MaskRequestWithGiven(ctx context.Context, meta RequestMeta, bod
 		if imageErr != nil {
 			logMsg = "cpa-reductant strict image redaction rejected request"
 		}
-		if errors.Is(modelErr, context.Canceled) {
+		if errors.Is(requestErr, context.Canceled) || errors.Is(requestErr, context.DeadlineExceeded) {
 			logLevel = "debug"
 			logMsg = "cpa-reductant request redaction canceled"
 		}

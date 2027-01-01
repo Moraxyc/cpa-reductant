@@ -2,6 +2,7 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
@@ -17,6 +18,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/moraxyc/cpa-reductant/internal/config"
@@ -90,6 +92,37 @@ func TestImageMaskAndRestore(t *testing.T) {
 	}
 	if out, n := eng.RestoreResponseWithMeta(meta, "application/json", reply); n != 1 || !bytes.Contains(out, []byte(ocrTestWord)) {
 		t.Fatalf("same scope did not restore: %s", out)
+	}
+}
+
+func TestImageCancellationWhileWaitingForSlot(t *testing.T) {
+	for _, strict := range []bool{false, true} {
+		t.Run(fmt.Sprintf("strict=%t", strict), func(t *testing.T) {
+			cfg := ocrConfig(t)
+			cfg.Images.Strict = strict
+			eng := New(cfg)
+			t.Cleanup(eng.Close)
+			synctest.Test(t, func(t *testing.T) {
+				eng.images.slots = make(chan struct{}, 1)
+				eng.images.slots <- struct{}{}
+				ctx, cancel := context.WithCancel(t.Context())
+				done := make(chan error, 1)
+				go func() {
+					_, err := eng.MaskJSONContext(ctx, "vision", []byte(`{"image_url":"data:image/png;base64,queued"}`))
+					done <- err
+				}()
+				synctest.Wait()
+				cancel()
+				select {
+				case err := <-done:
+					if !errors.Is(err, context.Canceled) {
+						t.Fatalf("got %v, want cancellation", err)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("canceled request still waiting for OCR")
+				}
+			})
+		})
 	}
 }
 

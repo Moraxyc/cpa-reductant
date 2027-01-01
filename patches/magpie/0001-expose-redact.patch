@@ -23,10 +23,10 @@ index 2c458e1..34c0ecf 100644
  	}
  	return false
 diff --git a/internal/redact/json.go b/internal/redact/json.go
-index 8627276..9f14bdb 100644
+index 81807c3..a41490c 100644
 --- a/internal/redact/json.go
 +++ b/internal/redact/json.go
-@@ -1941,6 +1941,14 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
+@@ -1988,6 +1988,14 @@ func MaskJSON(body []byte, o Options) ([]byte, int) {
  	return out, n
  }
  
@@ -41,7 +41,7 @@ index 8627276..9f14bdb 100644
  // maskJSON is MaskJSON, passing over the messages pass knows nothing is in
  // and remembering those it finds nothing in (cleanmemo.go). It says no,
  // with nothing masked yet, where what it passes over may be masked by what
-@@ -2056,6 +2064,9 @@ func maskJSON(body []byte, o Options, pass *cleanPass) ([]byte, int, bool) {
+@@ -2103,6 +2111,9 @@ func maskJSON(body []byte, o Options, pass *cleanPass) ([]byte, int, bool) {
  		})
  	}
  	if !ok {
@@ -51,7 +51,7 @@ index 8627276..9f14bdb 100644
  		t, n := Mask(string(body), o)
  		return []byte(t), n, true
  	}
-@@ -2098,17 +2109,17 @@ func maskJSON(body []byte, o Options, pass *cleanPass) ([]byte, int, bool) {
+@@ -2145,17 +2156,17 @@ func maskJSON(body []byte, o Options, pass *cleanPass) ([]byte, int, bool) {
  // vendor wrote of its own can be one masked in another conversation
  // (13800138000 is in many).
  func maskSigned(s string, remask *remasker, curKey []byte, o Options) (string, int) {
@@ -73,10 +73,10 @@ index 8627276..9f14bdb 100644
  	if remask != nil {
  		swaps = remask.find(s, at)
 diff --git a/internal/redact/known.go b/internal/redact/known.go
-index 4c12bed..ed63a60 100644
+index 5ec088b..a159f51 100644
 --- a/internal/redact/known.go
 +++ b/internal/redact/known.go
-@@ -1024,7 +1024,9 @@ func restoreSentKnown(s string, o Options, sp []span) []span {
+@@ -1032,7 +1032,9 @@ func restoreSentKnown(s string, o Options, sp []span) []span {
  		v := s[f.start:f.end]
  		if f.by == ByKnown {
  			if f.cat != "" || o.unsourcedPluginKind(f.kind) {
@@ -87,7 +87,7 @@ index 4c12bed..ed63a60 100644
  				sp[i].origin = knownByPlugin
  			}
  			continue
-@@ -1033,7 +1035,9 @@ func restoreSentKnown(s string, o Options, sp []span) []span {
+@@ -1041,7 +1043,9 @@ func restoreSentKnown(s string, o Options, sp []span) []span {
  		if !ok {
  			continue
  		}
@@ -98,7 +98,7 @@ index 4c12bed..ed63a60 100644
  		sp[i].by = ByKnown
  		sp[i].origin = by
  	}
-@@ -1059,6 +1063,22 @@ func sentLegacyHeaderSafe(o Options) bool {
+@@ -1067,6 +1071,22 @@ func sentLegacyHeaderSafe(o Options) bool {
  	return len(o.PluginKinds) == 0 && len(o.ExtraModels) == 0 && len(o.CatOn) == 0
  }
  
@@ -121,7 +121,7 @@ index 4c12bed..ed63a60 100644
  // sentPeek is what sentSpans has of s under what, if it has it, and
  // nothing found for it when it hasn't: sentSpans then finds and keeps it.
  // For a text with no legacy header (sentSigned, sentSignedAsBefore).
-@@ -1068,13 +1088,7 @@ func sentPeek(what byte, s string, o Options) ([]span, bool) {
+@@ -1076,13 +1096,7 @@ func sentPeek(what byte, s string, o Options) ([]span, bool) {
  	}
  	sk := sentKeyFor(key(), s, what, o, false)
  	sentMemo.Lock()
@@ -136,7 +136,7 @@ index 4c12bed..ed63a60 100644
  	sentMemo.Unlock()
  	if !ok {
  		return nil, false
-@@ -1102,6 +1116,14 @@ func sentHad(what byte, s string, o Options) bool {
+@@ -1110,6 +1124,14 @@ func sentHad(what byte, s string, o Options) bool {
  	}
  	sentMemo.Lock()
  	defer sentMemo.Unlock()
@@ -151,7 +151,7 @@ index 4c12bed..ed63a60 100644
  	loadSent()
  	for _, k := range keys {
  		if _, ok := sentMemo.cur.get(k); ok {
-@@ -1145,24 +1167,11 @@ func sentSpans(what byte, s string, o Options, find func() []span) []span {
+@@ -1153,24 +1175,11 @@ func sentSpans(what byte, s string, o Options, find func() []span) []span {
  	curKey := key()
  	sk := sentKeyFor(curKey, s, what, o, false)
  	sentMemo.Lock()
@@ -179,7 +179,7 @@ index 4c12bed..ed63a60 100644
  	}
  	var sp []span
  	if ok {
-@@ -1192,6 +1201,9 @@ func sentSpans(what byte, s string, o Options, find func() []span) []span {
+@@ -1200,6 +1209,9 @@ func sentSpans(what byte, s string, o Options, find func() []span) []span {
  		return sp
  	}
  	sp = find()
@@ -214,10 +214,10 @@ index 0eefd4d..c941a92 100644
  	if _, ok := sentMemo.cur.get(sk); ok {
  		return true
 diff --git a/internal/redact/redact.go b/internal/redact/redact.go
-index 8b427e8..5815e5b 100644
+index d2f493c..b3599b5 100644
 --- a/internal/redact/redact.go
 +++ b/internal/redact/redact.go
-@@ -145,7 +145,8 @@ type Options struct {
+@@ -150,7 +150,8 @@ type Options struct {
  	// sent is masking for a vendor (Mask, MaskJSON): a text masked
  	// before on Route has the model's finds and the known values it had
  	// then (sentSpans)
@@ -227,7 +227,7 @@ index 8b427e8..5815e5b 100644
  	// modelDone says withModel already asked Model and ExtraModels for this
  	// request: MaskJSON's fallback masks the body as text without asking
  	// them again
-@@ -1161,6 +1162,9 @@ func makeRoom() {
+@@ -1173,6 +1174,9 @@ func makeRoom() {
  // put is how o sends a value: as its placeholder, or as a made-up key of
  // its form (Shape).
  func (o Options) put() func(kind, v string) string {
@@ -237,7 +237,7 @@ index 8b427e8..5815e5b 100644
  	if o.Shape {
  		return standIn(o.shaped)
  	}
-@@ -1644,14 +1648,16 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool)
+@@ -1657,14 +1661,16 @@ func mask(raw string, o Options, put func(kind, v string) string, escaped bool)
  	}
  	// after the rules', so where a rule finds the same value it keeps the
  	// kind it has always had
@@ -256,7 +256,7 @@ index 8b427e8..5815e5b 100644
  		found = append(found, kept...)
  		found = append(found, sentSpans(sentKnown, s, o, func() []span { return knownSpans(s, o) })...)
  	} else {
-@@ -2404,7 +2410,7 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
+@@ -2467,7 +2473,7 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
  	keptWild := 0
  	// a text sent on a route keeps what was masked in it before, Never
  	// mask added since or not (allowkept.go): its hash, once one is needed
@@ -265,7 +265,7 @@ index 8b427e8..5815e5b 100644
  	var text uint64
  	textOf := func() uint64 {
  		if text == 0 {
-@@ -2448,7 +2454,7 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
+@@ -2511,7 +2517,7 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
  			// in full, whatever the user named its kind
  			kind = ""
  		}
@@ -274,7 +274,7 @@ index 8b427e8..5815e5b 100644
  			if o.allowsWhole(v) {
  				kept = max(kept, f.end)
  			} else {
-@@ -2488,7 +2494,7 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
+@@ -2554,7 +2560,7 @@ func apply(s string, found []span, put func(kind, v string) string, o Options) (
  		} else {
  			b.WriteString(h.Placeholder)
  		}
@@ -321,10 +321,10 @@ index 76a5cb1..aec3d87 100644
 +}
 diff --git a/pkg/redact/redact.go b/pkg/redact/redact.go
 new file mode 100644
-index 0000000..7b57f95
+index 0000000..4acf42a
 --- /dev/null
 +++ b/pkg/redact/redact.go
-@@ -0,0 +1,61 @@
+@@ -0,0 +1,62 @@
 +package redact
 +
 +import (
@@ -359,6 +359,7 @@ index 0000000..7b57f95
 +
 +var Categories = redact.Categories
 +
++func AtLeast(score, slider float64) bool            { return redact.AtLeast(score, slider) }
 +func PlaceholderLen(s string) int                   { return redact.PlaceholderLen(s) }
 +func SetKeyPath(path string)                        { redact.SetKeyPath(path) }
 +func SetSentPath(path string)                       { redact.SetSentPath(path) }
@@ -382,7 +383,7 @@ index 0000000..7b57f95
 +func ScrubJSON(body []byte) []byte                  { return redact.ScrubJSON(body) }
 +func CategoriesList() []Category                    { return redact.Categories }
 +func Images(body []byte) []Image                    { return redact.Images(body) }
-+func WithImages(body []byte, imgs []Image) []byte    { return redact.WithImages(body, imgs) }
++func WithImages(body []byte, imgs []Image) []byte   { return redact.WithImages(body, imgs) }
 +func ImageFormat(data string) string                { return redact.ImageFormat(data) }
 +func Places(text string, o Options) []Place         { return redact.Places(text, o) }
 +func Drawn(text string, o Options) []Place          { return redact.Drawn(text, o) }

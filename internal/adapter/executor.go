@@ -37,8 +37,8 @@ func (p *Plugin) prepareModelRequest(request executorRequest, stream bool) (mode
 	}
 	callerScope, _ := request.Metadata[pluginapi.CallerScopeMetadataKey].(string)
 	captureID := p.engine.BeginCapture()
-	modelEnabled := p.engine.Config().ResolvePolicy(entryProtocol, request.Model).Model.Enabled
-	ctx, cancel := p.withHostContext(request.HostCallbackID, modelEnabled)
+	policy := p.engine.Config().ResolvePolicy(entryProtocol, request.Model)
+	ctx, cancel := p.withHostContext(request.HostCallbackID, policy.Model.Enabled || policy.Images.Enabled)
 	defer cancel()
 	masked, given, err := p.engine.MaskRequestWithGiven(ctx, engine.RequestMeta{
 		Route:          request.Model,

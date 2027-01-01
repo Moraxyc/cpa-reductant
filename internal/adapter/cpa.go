@@ -138,11 +138,11 @@ func (p *Plugin) ensureLifecycleContext() {
 	p.lifecycleMu.Unlock()
 }
 
-// withHostContext links model-enabled request work to CPA v11+ host.context.wait
+// withHostContext links model and OCR work to CPA v11+ host.context.wait
 // cancellation signals without adding RPC overhead to fast rules-only paths.
-func (p *Plugin) withHostContext(callbackID string, modelEnabled bool) (context.Context, context.CancelFunc) {
+func (p *Plugin) withHostContext(callbackID string, wait bool) (context.Context, context.CancelFunc) {
 	base := p.requestContext()
-	if !modelEnabled || p == nil || p.host == nil || strings.TrimSpace(callbackID) == "" || p.hostSchemaVersion.Load() < pluginabi.SchemaVersionSchedulerPickCancel {
+	if !wait || p == nil || p.host == nil || strings.TrimSpace(callbackID) == "" || p.hostSchemaVersion.Load() < pluginabi.SchemaVersionSchedulerPickCancel {
 		return base, func() {}
 	}
 	ctx, cancel := context.WithCancelCause(base)

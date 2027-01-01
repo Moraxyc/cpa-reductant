@@ -1,8 +1,8 @@
 diff --git a/internal/pii/astrlink.go b/internal/pii/astrlink.go
-index a6f0b5d..69db83c 100644
+index c88a405..cacbe48 100644
 --- a/internal/pii/astrlink.go
 +++ b/internal/pii/astrlink.go
-@@ -25,7 +25,7 @@ import (
+@@ -26,7 +26,7 @@ import (
  // needs them and let go after idleAfter with none.
  
  // guardRev is the repo's revision (v0.1.3) the files below were hashed at.
@@ -11,7 +11,7 @@ index a6f0b5d..69db83c 100644
  
  type pinned struct {
  	path string // in the repo; saved under its base name
-@@ -33,13 +33,15 @@ type pinned struct {
+@@ -34,13 +34,15 @@ type pinned struct {
  	sha  string
  }
  
@@ -33,6 +33,80 @@ index a6f0b5d..69db83c 100644
  
  func guardURL(f pinned) string { return guardBase + guardRev + "/" + f.path }
  
+diff --git a/internal/pii/guard/coreml.go b/internal/pii/guard/coreml.go
+index d3e9379..48a65e5 100644
+--- a/internal/pii/guard/coreml.go
++++ b/internal/pii/guard/coreml.go
+@@ -22,8 +22,8 @@ import (
+ // coreml_gen.py) is the same network from the same int8 weights,
+ // dequantized to float16 and written here from the model downloaded, so
+ // nothing else is fetched; it is compiled once (about 5 s) and kept
+-// beside the model, and a new build of magpie has it opened by another
+-// process first (coreml_first.go). Held to the publisher's float32 model, its
++// beside the model. The plugin opens it in-process, without a desktop
++// helper. Held to the publisher's float32 model, its
+ // probabilities are within .07 where bert.go's are within .13, with the
+ // same labels. When it can't be made or fails, bert.go reads; a weight
+ // that isn't the one the program was made from (another revision) is
+@@ -54,7 +54,7 @@ func openCoreML(dir string, nt *net) (*coreml.Model, error) {
+ 			return nil, err
+ 		}
+ 	}
+-	return coreml.Open(path, openedBefore(path))
++	return coreml.Open(path, "")
+ }
+ 
+ // compileCoreML writes the package, its weights from nt, and compiles it
+diff --git a/internal/pii/guard/coreml_first.go b/internal/pii/guard/coreml_first.go
+index c48e08a..a4d8b03 100644
+--- a/internal/pii/guard/coreml_first.go
++++ b/internal/pii/guard/coreml_first.go
+@@ -1,3 +1,5 @@
++//go:build ignore
++
+ package guard
+ 
+ import (
+diff --git a/internal/pii/guard/coreml_first_real_test.go b/internal/pii/guard/coreml_first_real_test.go
+index 4ad7fae..4642150 100644
+--- a/internal/pii/guard/coreml_first_real_test.go
++++ b/internal/pii/guard/coreml_first_real_test.go
+@@ -1,4 +1,4 @@
+-//go:build darwin && arm64 && cgo
++//go:build ignore
+ 
+ package guard
+ 
+diff --git a/internal/pii/guard/coreml_first_test.go b/internal/pii/guard/coreml_first_test.go
+index 7064d16..a86a8df 100644
+--- a/internal/pii/guard/coreml_first_test.go
++++ b/internal/pii/guard/coreml_first_test.go
+@@ -1,3 +1,5 @@
++//go:build ignore
++
+ package guard
+ 
+ import (
+diff --git a/internal/pii/guard/main_test.go b/internal/pii/guard/main_test.go
+index 958d659..3d44cc0 100644
+--- a/internal/pii/guard/main_test.go
++++ b/internal/pii/guard/main_test.go
+@@ -1,15 +1,11 @@
+ package guard
+ 
+ import (
+-	"os"
+ 	"testing"
+ 
+ 	"github.com/yetone/magpie/internal/testenv"
+ )
+ 
+ func TestMain(m *testing.M) {
+-	if len(os.Args) > 1 && os.Args[1] == OpenCommand {
+-		os.Exit(OpenMain(os.Args[2:]))
+-	}
+ 	testenv.Main(m)
+ }
 diff --git a/internal/pii/guard/source.go b/internal/pii/guard/source.go
 new file mode 100644
 index 0000000..32a4196

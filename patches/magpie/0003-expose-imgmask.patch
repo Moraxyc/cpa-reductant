@@ -20,10 +20,10 @@ index 0000000..52fd3e6
 +	return cmd
 +}
 diff --git a/internal/imgmask/osascript_darwin.go b/internal/imgmask/osascript_darwin.go
-index 0af902e..9b29d5d 100644
+index e0f788c..5393660 100644
 --- a/internal/imgmask/osascript_darwin.go
 +++ b/internal/imgmask/osascript_darwin.go
-@@ -14,8 +14,6 @@ import (
+@@ -13,8 +13,6 @@ import (
  	"strconv"
  	"strings"
  	"time"
@@ -46,7 +46,7 @@ index 0af902e..9b29d5d 100644
  		msg := strings.TrimSpace(stderr.String())
  		if msg == "" {
 diff --git a/internal/imgmask/ppocr.go b/internal/imgmask/ppocr.go
-index 952e9c5..e6ad30f 100644
+index 6c174e3..7950107 100644
 --- a/internal/imgmask/ppocr.go
 +++ b/internal/imgmask/ppocr.go
 @@ -7,26 +7,35 @@ import (
@@ -143,19 +143,19 @@ index 952e9c5..e6ad30f 100644
  		return ppEngine{}
  	}
 diff --git a/internal/imgmask/tesseract_other.go b/internal/imgmask/tesseract_other.go
-index 58918ec..5f53c45 100644
+index 44f3ccd..726040c 100644
 --- a/internal/imgmask/tesseract_other.go
 +++ b/internal/imgmask/tesseract_other.go
-@@ -13,8 +13,6 @@ import (
- 	"strconv"
+@@ -14,8 +14,6 @@ import (
  	"strings"
  	"time"
+ 	"unicode/utf8"
 -
 -	"github.com/yetone/magpie/internal/proc"
  )
  
  // platform is Tesseract, where it is installed: Linux has no reader of
-@@ -26,7 +24,7 @@ func platform() Engine {
+@@ -27,7 +25,7 @@ func platform() Engine {
  	}
  	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
  	defer cancel()
@@ -164,7 +164,7 @@ index 58918ec..5f53c45 100644
  	if err != nil {
  		return nil
  	}
-@@ -53,11 +51,11 @@ func (t tesseract) Read(img *image.RGBA) ([]Line, error) {
+@@ -98,11 +96,11 @@ func (t tesseract) tsv(img *image.RGBA) ([]byte, error) {
  	}
  	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
  	defer cancel()
@@ -246,10 +246,10 @@ index 0000000..c3f3179
 +func DirKey() string { return PinnedFiles[0].Rev[:6] + PinnedFiles[1].Rev[:6] }
 diff --git a/pkg/imgmask/imgmask.go b/pkg/imgmask/imgmask.go
 new file mode 100644
-index 0000000..9b64a50
+index 0000000..468dafc
 --- /dev/null
 +++ b/pkg/imgmask/imgmask.go
-@@ -0,0 +1,23 @@
+@@ -0,0 +1,24 @@
 +package imgmask
 +
 +import "github.com/yetone/magpie/internal/imgmask"
@@ -257,8 +257,8 @@ index 0000000..9b64a50
 +const MaxPixels = imgmask.MaxPixels
 +
 +type (
-+	Word = imgmask.Word
-+	Line = imgmask.Line
++	Word   = imgmask.Word
++	Line   = imgmask.Line
 +	Engine = imgmask.Engine
 +	Result = imgmask.Result
 +)
@@ -266,6 +266,7 @@ index 0000000..9b64a50
 +var (
 +	ErrNoReader    = imgmask.ErrNoReader
 +	Mask           = imgmask.Mask
++	MaskContext    = imgmask.MaskContext
 +	Available      = imgmask.Available
 +	System         = imgmask.System
 +	SetEngine      = imgmask.SetEngine

@@ -1176,7 +1176,7 @@ func filterByScore(all [][]redact.Found, minScore float64) [][]redact.Found {
 	out := make([][]redact.Found, len(all))
 	for i, fs := range all {
 		for _, f := range fs {
-			if f.Score >= minScore {
+			if redact.AtLeast(f.Score, minScore) {
 				out[i] = append(out[i], f)
 			}
 		}

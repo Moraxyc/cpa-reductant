@@ -9,12 +9,14 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/moraxyc/cpa-reductant/internal/config"
 	"github.com/moraxyc/cpa-reductant/internal/engine"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
+	"github.com/yetone/magpie/pkg/imgmask"
 )
 
 type hostCall struct {
@@ -293,6 +295,45 @@ func TestLifecycleContextCancellationOnShutdown(t *testing.T) {
 		t.Fatalf("expected fresh lifecycle context after register, got %v", err)
 	}
 	p.Shutdown()
+}
+
+func TestImageOnlyPolicyWaitsForHost(t *testing.T) {
+	t.Cleanup(imgmask.SetEngine(nil))
+	on, off := true, false
+	cfg := &config.Config{
+		Models: []string{"vision"},
+		Images: config.ImagesConfig{Dir: t.TempDir(), AutoDownload: &off},
+		Policies: []config.PolicyOverride{{Models: []string{"vision"}, PolicyFields: config.PolicyFields{
+			Images: &config.ImagesPolicyOverride{Enabled: &on},
+		}}},
+	}
+	host := newFakeHost(func(method string, _ []byte, _ any) error {
+		if method != pluginabi.MethodHostContextWait {
+			t.Errorf("unexpected host call: %s", method)
+		}
+		return nil
+	})
+	body := []byte(`{"image_url":"data:image/png;base64,broken"}`)
+	synctest.Test(t, func(t *testing.T) {
+		p := NewPlugin(engine.New(cfg), host)
+		defer p.Shutdown()
+		p.hostSchemaVersion.Store(pluginabi.SchemaVersionSchedulerPickCancel)
+		_, err := p.prepareModelRequest(executorRequest{
+			ExecutorRequest: pluginapi.ExecutorRequest{Model: "vision", Payload: body},
+			HostCallbackID:  "exec",
+		}, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.handleRequestInterceptBefore(requestInterceptRequest{
+			RequestInterceptRequest: pluginapi.RequestInterceptRequest{Model: "vision", SourceFormat: config.ProtocolClaude, Body: body},
+			HostCallbackID:          "intercept",
+		})
+		synctest.Wait()
+		if n := host.count(); n != 2 {
+			t.Fatalf("expected host.context.wait for executor and interceptor, got %d calls", n)
+		}
+	})
 }
 
 func TestHostContextCancellationPropagation(t *testing.T) {

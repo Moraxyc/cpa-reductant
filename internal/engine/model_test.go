@@ -275,13 +275,21 @@ func TestGuardLoadSyntheticONNXEndToEnd(t *testing.T) {
 	_ = spans // Synthetic zero weights produce low/uniform logits; verifying Load+Find runs end-to-end without error.
 }
 
+func TestFilterByScoreAtCachePrecision(t *testing.T) {
+	found := [][]redact.Found{{{Score: 0.899}, {Score: float64(float32(0.9))}, {Score: 0.91}}}
+	got := filterByScore(found, 0.9)
+	if !slices.Equal(got[0], found[0][1:]) {
+		t.Fatalf("expected scores at or above 0.9, got %v", got)
+	}
+}
+
 func TestDiskCachePersistenceAcrossRestarts(t *testing.T) {
 	dir := writeMarkerModelDir(t)
 	cfg := &config.Config{
 		Model: config.ModelConfig{
 			Enabled:  true,
 			Dir:      dir,
-			MinScore: 0.75,
+			MinScore: 0.9,
 		},
 	}
 
@@ -291,7 +299,7 @@ func TestDiskCachePersistenceAcrossRestarts(t *testing.T) {
 		return fakeSpanFinder{fn: func(text string) []guard.Span {
 			calls1.Add(1)
 			if idx := strings.Index(text, "Alice Smith"); idx >= 0 {
-				return []guard.Span{{Start: idx, End: idx + len("Alice Smith"), Label: "private_person", Score: 0.91}}
+				return []guard.Span{{Start: idx, End: idx + len("Alice Smith"), Label: "private_person", Score: 0.9}}
 			}
 			return nil
 		}}, nil
@@ -342,7 +350,7 @@ func TestDiskCachePersistenceAcrossRestarts(t *testing.T) {
 	eng3.model.loader = func(string) (spanFinder, error) {
 		return fakeSpanFinder{fn: func(text string) []guard.Span {
 			if idx := strings.Index(text, "Alice Smith"); idx >= 0 {
-				return []guard.Span{{Start: idx, End: idx + len("Alice Smith"), Label: "private_person", Score: 0.91}}
+				return []guard.Span{{Start: idx, End: idx + len("Alice Smith"), Label: "private_person", Score: 0.9}}
 			}
 			return nil
 		}}, nil

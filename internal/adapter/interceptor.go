@@ -118,8 +118,8 @@ func (p *Plugin) handleRequestInterceptBefore(req requestInterceptRequest) plugi
 		callerScope, _ = req.Metadata[pluginapi.CallerScopeMetadataKey].(string)
 	}
 	captureID := p.engine.BeginCapture()
-	modelEnabled := p.engine.Config().ResolvePolicy(protocol, model).Model.Enabled
-	ctx, cancel := p.withHostContext(req.HostCallbackID, modelEnabled)
+	policy := p.engine.Config().ResolvePolicy(protocol, model)
+	ctx, cancel := p.withHostContext(req.HostCallbackID, policy.Model.Enabled || policy.Images.Enabled)
 	defer cancel()
 	masked, given, err := p.engine.MaskRequestWithGiven(ctx, engine.RequestMeta{
 		Route:          model,

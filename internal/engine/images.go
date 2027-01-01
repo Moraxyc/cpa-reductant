@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"os"
@@ -90,12 +91,11 @@ type imageRunner struct {
 	dir    string
 	closed bool
 	dl     *ocrDownloader
-	maskFn func(string, string, redact.Options) imgmask.Result
 	slots  chan struct{}
 }
 
 func newImageRunner(cfg config.ImagesConfig) *imageRunner {
-	r := &imageRunner{dl: newOCRDownloader(ppocr.PinnedFiles, ppocr.DirKey(), downloadClient()), maskFn: imgmask.Mask, slots: make(chan struct{}, 2)}
+	r := &imageRunner{dl: newOCRDownloader(ppocr.PinnedFiles, ppocr.DirKey(), downloadClient()), slots: make(chan struct{}, 2)}
 	r.Configure(cfg)
 	return r
 }
@@ -187,7 +187,7 @@ func (r *imageRunner) TriggerDownload(mirror string) (ImagesStatus, error) {
 	return r.statusLocked(), nil
 }
 
-func (r *imageRunner) MaskImages(body []byte, o redact.Options) ([]byte, []redact.Hit, int, int, int, error) {
+func (r *imageRunner) MaskImages(ctx context.Context, body []byte, o redact.Options) ([]byte, []redact.Hit, int, int, int, error) {
 	imgs := redact.Images(body)
 	if len(imgs) == 0 {
 		return body, nil, 0, 0, 0, nil
@@ -198,13 +198,18 @@ func (r *imageRunner) MaskImages(body []byte, o redact.Options) ([]byte, []redac
 	}
 	byData := make(map[string]*job)
 	var wg sync.WaitGroup
+schedule:
 	for _, im := range imgs {
 		if _, ok := byData[im.Data]; ok {
 			continue
 		}
 		j := &job{im: im}
 		byData[im.Data] = j
-		r.slots <- struct{}{}
+		select {
+		case <-ctx.Done():
+			break schedule
+		case r.slots <- struct{}{}:
+		}
 		wg.Go(func() {
 			defer func() {
 				<-r.slots
@@ -212,10 +217,13 @@ func (r *imageRunner) MaskImages(body []byte, o redact.Options) ([]byte, []redac
 					j.result = imgmask.Result{Unread: errors.New("image OCR panicked")}
 				}
 			}()
-			j.result = r.maskFn(im.Type, im.Data, o)
+			j.result = imgmask.MaskContext(ctx, im.Type, im.Data, o)
 		})
 	}
 	wg.Wait()
+	if err := ctx.Err(); err != nil {
+		return nil, nil, len(imgs), 0, 0, err
+	}
 	var hits []redact.Hit
 	var firstUnread error
 	var masked, unread int

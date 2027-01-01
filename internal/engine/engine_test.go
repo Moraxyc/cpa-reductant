@@ -1319,16 +1319,20 @@ func TestRestoreKeepURLsForImageAndVideoProtocols(t *testing.T) {
 				}
 			}
 
-			// Chat protocols keep normal URL restoration behavior.
+			// Chat clients may fetch media automatically. Only the plain link and prompt are restored.
+			chat := func(value string) string {
+				return `{"data":[{"url":"https://cdn.example/out.png?q=` + ph + `","video_url":"https://cdn.example/out.mp4?q=` + ph + `","revised_prompt":"draw ` + value + `"}],"text":"https://example.org/?q=` + value + `"}`
+			}
+			want := chat(secret)
 			for _, proto := range []string{config.ProtocolOpenAI, config.ProtocolClaude} {
 				out, count := eng.RestoreResponseWithMeta(RequestMeta{
 					Protocol:    proto,
 					Model:       "gpt-4o",
 					CallerScope: scope,
 					Given:       given,
-				}, "application/json", reply)
-				if count != 3 || !strings.Contains(string(out), "https://cdn.example/out.png?q="+secret) {
-					t.Fatalf("%s expected chat URL restored: count=%d out=%s", proto, count, out)
+				}, "application/json", []byte(chat(ph)))
+				if count != 2 || string(out) != want {
+					t.Fatalf("%s chat restoration: count=%d out=%s, want %s", proto, count, out, want)
 				}
 			}
 		})
